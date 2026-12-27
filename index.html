@@ -179,7 +179,7 @@ function parseLink(s) {
 }
 
 // What counts as a consumable. Buffs: known ids or consumable-looking names (minus class buffs).
-// Casts: potions, runes, explosives. Weapon oils/stones: from the per-pull gear snapshot.
+// Casts: potions, runes, explosives. Weapon oils/stones and pre-popped buffs: from the per-pull snapshot.
 const BUFF_NAME = /elixir|flask|potion|juju|zanza|scroll of|well fed|^food$|^drink$|firewater|sunfruit|stoneshield|wisdom|titans|supreme power|chromatic resistance|gift of arthas|troll's blood|mageblood|spirit of boar|strike of the scorpok|rage of ages|infallible mind|spiritual domination|rumsey|gordok|kreeg|noggenfogger|protection$/i;
 const NOT_CONSUMABLE = /^blessing|^greater blessing|^divine|^seal of|aura$|totem|^power word|^mark of|^gift of the wild|^arcane intellect|^arcane brilliance|^prayer of|^shadow protection$|^fire shield$/i;
 const CAST_NAME = /potion|restore mana|healing potion|\brune\b|sapper|grenade|dynamite|herbal tea|whipper root|jungle remedy|nightdragon/i;
@@ -277,6 +277,35 @@ async function readReport({ code, site }, progress) {
     }
     t = ev.nextPageTimestamp;
   }
+  // The snapshot Warcraft Logs takes at every boss pull: weapon oils/stones from the gear, and
+  // every active buff. A consumable active at a pull that never showed up as an event was taken
+  // before logging started and lasted the whole log (a pre-pop) — it counts once.
+  // Weapon oils & stones: ≈ one per 30 minutes each weapon was seen with it (estimate)
+  const bossFights = segs.flatMap(g => g.fights.filter(f => f.encounterID).map(f => ({ f, g })));
+  if (bossFights.length) {
+    const ci = (await wcl(`query($c:String!,$f:[Int]){ reportData{ report(code:$c){ events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000){ data } } } }`,
+      { c: code, f: bossFights.map(x => x.f.id) }, site)).reportData.report.events.data;
+    const span = new Map();
+    for (const e of ci) {
+      const x = bossFights.find(y => y.f.id === e.fight), p = x && P(x.g, e.sourceID); if (!p) continue;
+      for (const au of e.auras || []) {
+        const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
+        if (au.name && !abil.has(aid)) abil.set(aid, au.name);
+        if (!consumableBuff(aid)) continue;
+        const k = e.sourceID + ':' + aid;
+        if (!x.g.seen.has(k)) { x.g.uses.set(k, 1); x.g.seen.add(k); }
+      }
+      (e.gear || []).forEach((gear, slot) => {
+        if (!gear?.temporaryEnchant) return;
+        const id = 'we:' + gear.temporaryEnchant, k = segs.indexOf(x.g) + '|' + normalizeName(p.name) + '|' + id + '|' + slot, s = span.get(k) || [Infinity, 0];
+        span.set(k, [Math.min(s[0], x.f.startTime), Math.max(s[1], x.f.endTime)]);
+        x.g.names[id] = TEMP_ENCHANTS[gear.temporaryEnchant] || `Weapon enhancement ${gear.temporaryEnchant}`;
+      });
+    }
+    for (const [k, [a, b]] of span) { const [si, pk, id] = k.split('|'); const p = segs[+si].players[pk]; p.u[id] = (p.u[id] || 0) + Math.max(1, Math.ceil((b - a) / 1800e3)); }
+  }
+
+
   for (const g of segs) for (const [k, n] of g.uses) {
     const [tid, aid] = k.split(':').map(Number), p = P(g, tid); if (!p) continue;
     p.u[aid] = (p.u[aid] || 0) + n; g.names[aid] = KNOWN_BUFFS[aid] || abil.get(aid) || `Buff ${aid}`;
@@ -298,24 +327,6 @@ async function readReport({ code, site }, progress) {
       }
       ct = ev.nextPageTimestamp;
     }
-  }
-
-  // Weapon oils & stones: ≈ one per 30 minutes each weapon was seen with it (estimate)
-  const bossFights = segs.flatMap(g => g.fights.filter(f => f.encounterID).map(f => ({ f, g })));
-  if (bossFights.length) {
-    const ci = (await wcl(`query($c:String!,$f:[Int]){ reportData{ report(code:$c){ events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000){ data } } } }`,
-      { c: code, f: bossFights.map(x => x.f.id) }, site)).reportData.report.events.data;
-    const span = new Map();
-    for (const e of ci) {
-      const x = bossFights.find(y => y.f.id === e.fight), p = x && P(x.g, e.sourceID); if (!p) continue;
-      (e.gear || []).forEach((gear, slot) => {
-        if (!gear?.temporaryEnchant) return;
-        const id = 'we:' + gear.temporaryEnchant, k = segs.indexOf(x.g) + '|' + normalizeName(p.name) + '|' + id + '|' + slot, s = span.get(k) || [Infinity, 0];
-        span.set(k, [Math.min(s[0], x.f.startTime), Math.max(s[1], x.f.endTime)]);
-        x.g.names[id] = TEMP_ENCHANTS[gear.temporaryEnchant] || `Weapon enhancement ${gear.temporaryEnchant}`;
-      });
-    }
-    for (const [k, [a, b]] of span) { const [si, pk, id] = k.split('|'); const p = segs[+si].players[pk]; p.u[id] = (p.u[id] || 0) + Math.max(1, Math.ceil((b - a) / 1800e3)); }
   }
 
   const keys = new Set();
