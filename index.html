@@ -193,6 +193,16 @@ const KNOWN_BUFFS = { 17626: 'Flask of the Titans', 17627: 'Flask of Distilled W
   3169: 'Limited Invulnerability Potion', 11359: 'Restorative Potion', 17540: 'Greater Stoneshield Potion', 17543: 'Greater Fire Protection Potion',
   17548: 'Greater Shadow Protection Potion', 17549: 'Greater Arcane Protection Potion', 17544: 'Greater Frost Protection Potion', 17546: 'Greater Nature Protection Potion',
   7233: 'Fire Protection Potion', 25661: "Dirge's Kickin' Chimaerok Chops", 24799: 'Smoked Desert Dumplings', 18192: 'Grilled Squid', 22730: 'Runn Tum Tuber Surprise' };
+// How long one lasts, in minutes (Classic values; 0 = unknown, then only fades are used).
+function buffMinutes(id, name) {
+  const n = String(name || '');
+  if (/^flask|spirit of zanza|swiftness of zanza|sheen of zanza/i.test(n) || [17626, 17627, 17628, 17629].includes(id)) return 120;
+  if (/firewater/i.test(n)) return 20;
+  if (/rumsey/i.test(n)) return 15;
+  if (/juju power|juju might|gift of arthas/i.test(n)) return 30;
+  if (/elixir|mageblood|troll's blood|^(greater |lesser )?(strength|agility|intellect|firepower|frost power|shadow power|armor|defense|fortitude)$|r\.o\.i\.d\.s|lung juice|scorpok|cerebral cortex|gizzard gum/i.test(n)) return 60;
+  return 0;
+}
 const KNOWN_CASTS = { 17531: 'Major Mana Potion', 17530: 'Superior Mana Potion', 17534: 'Major Healing Potion', 16666: 'Demonic Rune', 27869: 'Dark Rune', 13241: 'Goblin Sapper Charge', 19769: 'Thorium Grenade' };
 const TEMP_ENCHANTS = { 2506: 'Elemental Sharpening Stone', 1643: 'Dense Sharpening Stone', 1703: 'Dense Weightstone', 483: 'Solid Sharpening Stone', 2628: 'Brilliant Wizard Oil',
   2629: 'Brilliant Mana Oil', 2627: 'Wizard Oil', 2625: 'Lesser Mana Oil', 2685: 'Blessed Wizard Oil', 2684: 'Consecrated Sharpening Stone', 25: 'Shadow Oil', 26: 'Frost Oil' };
@@ -249,7 +259,7 @@ async function readReport({ code, site }, progress) {
     g.players = {}; g.names = {};
     for (const id of g.ids) { const a = actors.get(id); if (!a) continue; g.players[normalizeName(baseName(a.name))] ||= { name: baseName(a.name), cls: a.subType, fights: 0, u: {} }; }
     for (const f of g.fights) if (f.encounterID) for (const id of f.friendlyPlayers) { const p = P(g, id); if (p) p.fights++; }
-    g.seen = new Set(); g.uses = new Map(); g.first = new Map(); g.prepop = new Set();
+    g.seen = new Set(); g.uses = new Map(); g.obs = new Map();
     g.dbg = { all: 0, allBetween: 0, con: 0, conBetween: 0, det: new Map() };
   });
   function P(g, id) { const a = actors.get(id); return a && g.ids.has(id) ? g.players[normalizeName(baseName(a.name))] : null; }
@@ -258,7 +268,9 @@ async function readReport({ code, site }, progress) {
   const inFight = (g, ts) => g.fights.some(f => ts >= f.startTime && ts <= f.endTime);
   const det = (g, k) => g.dbg.det.get(k) || g.dbg.det.set(k, { apply: 0, refresh: 0, remove: 0, before: 0, snap: 0, cast: 0, between: 0 }).get(k);
 
-  // Buffs: each apply/refresh is one item; a buff already running when the raid started counts once
+  // Buffs. Warcraft Logs only hands over buff events that happen during fights (trash or boss), so
+  // most re-drinks between pulls are invisible; fades, deaths and boss-pull snapshots are visible.
+  // Every observation is collected per player+buff, and uses are rebuilt from them afterwards.
   progress(segs.length > 1 ? `Found ${segs.length} raids — counting consumables…` : 'Counting consumables…');
   const isCon = new Map();
   const consumableBuff = id => {
@@ -279,9 +291,7 @@ async function readReport({ code, site }, progress) {
       g.dbg.con++; if (!inFight(g, e.timestamp)) { g.dbg.conBetween++; d.between++; }
       if (!g.seen.has(k) && e.type !== 'applybuff') d.before++;
       d[e.type === 'applybuff' ? 'apply' : e.type === 'refreshbuff' ? 'refresh' : 'remove']++;
-      if (!g.seen.has(k)) g.first.set(k, { ts: e.timestamp, type: e.type });
-      if (!g.seen.has(k) && e.type !== 'applybuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
-      if (e.type !== 'removebuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
+      (g.obs.get(k) || g.obs.set(k, []).get(k)).push({ t: e.timestamp, kind: e.type });
       g.seen.add(k);
     }
     t = ev.nextPageTimestamp;
@@ -301,11 +311,8 @@ async function readReport({ code, site }, progress) {
         const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
         if (au.name && !abil.has(aid)) abil.set(aid, au.name);
         if (!consumableBuff(aid)) continue;
-        const k = e.sourceID + ':' + aid, fe = x.g.first.get(k);
-        if (x.g.prepop.has(k)) continue;
-        // Never seen as an event: one pre-pop. Seen, but up at a pull BEFORE its first event and that
-        // event is a fresh application: the earlier one ended unseen (e.g. at a death), so it's one more use.
-        if (!fe || (fe.type === 'applybuff' && x.f.startTime < fe.ts)) { x.g.uses.set(k, (x.g.uses.get(k) || 0) + 1); x.g.prepop.add(k); det(x.g, k).snap++; }
+        const k = e.sourceID + ':' + aid;
+        (x.g.obs.get(k) || x.g.obs.set(k, []).get(k)).push({ t: x.f.startTime, kind: 'snap' }); det(x.g, k).snap++;
       }
       (e.gear || []).forEach((gear, slot) => {
         if (!gear?.temporaryEnchant) return;
@@ -318,6 +325,27 @@ async function readReport({ code, site }, progress) {
   }
 
 
+  // Rebuild uses per player+buff from what was seen, and take the larger of two lower bounds:
+  //  1. Transitions: a buff that is seen active (a snapshot, a fade, a re-apply) while it was last
+  //     known to be gone was drunk again unseen. Each fade followed by the buff being up again = +1.
+  //  2. Duration: the fewest drinks that cover every moment it was seen active, given how long one
+  //     lasts (flasks 2 h, elixirs 1 h, firewater 20 min…). Catches re-drinks that never faded in a fight.
+  for (const g of segs) for (const [k, list] of g.obs) {
+    const aid = +k.split(':')[1], dur = buffMinutes(aid, abil.get(aid) || KNOWN_BUFFS[aid]) * 60e3;
+    list.sort((a, b) => a.t - b.t || (a.kind === 'snap' ? -1 : 1));
+    let active = false, trans = 0, unseen = 0; const upAt = [];
+    for (const o of list) {
+      if (o.kind === 'applybuff') { trans++; active = true; upAt.push({ t: o.t, start: true }); }
+      else if (o.kind === 'refreshbuff') { if (!active) { trans++; unseen++; } trans++; active = true; upAt.push({ t: o.t, start: true }); }
+      else if (o.kind === 'snap') { if (!active) { trans++; unseen++; } active = true; upAt.push({ t: o.t }); }
+      else { if (!active) { trans++; unseen++; } active = false; upAt.push({ t: o.t }); }   // removebuff: it was up until now
+    }
+    let byDur = 0;
+    if (dur) { let until = -Infinity; for (const u of upAt) if (u.start || u.t > until) { byDur++; until = u.t + dur; } }
+    const n = Math.max(trans, byDur), d = det(g, k);
+    d.unseen = unseen; d.byDur = byDur > trans ? byDur : 0; d.dur = dur / 60e3;
+    if (n) g.uses.set(k, n);
+  }
   for (const g of segs) for (const [k, n] of g.uses) {
     const [tid, aid] = k.split(':').map(Number), p = P(g, tid); if (!p) continue;
     p.u[aid] = (p.u[aid] || 0) + n; g.names[aid] = KNOWN_BUFFS[aid] || abil.get(aid) || `Buff ${aid}`;
@@ -503,10 +531,12 @@ function dbgHtml(r, p, s) {
   const pk = normalizeName(p.name);
   const rows = s.list.map(x => {
     const d = r.dbg.det[pk + '|' + String(x.key).replace(/^we:.*/, '')] || r.dbg.det[pk + '|' + x.key] || {};
-    const parts = String(x.key).startsWith('we:') ? ['estimated from boss-pull gear (≈ 1 per 30 min per weapon)'] : [
-      d.apply ? `${d.apply} applied` : '', d.refresh ? `${d.refresh} re-applied while active` : '', d.before ? `${d.before} already up when the raid started` : '',
-      d.snap ? `${d.snap} seen only in a boss-pull snapshot` : '', d.cast ? `${d.cast} cast${d.cast === 1 ? '' : 's'}` : ''].filter(Boolean);
-    return `<tr><td>${esc(x.name)}</td><td class="num">${x.n}</td><td class="dim small">${parts.join(' + ') || '—'}${d.remove ? ` · ${d.remove} faded` : ''}${d.between ? ` · ${d.between} of these events between pulls` : ''}</td></tr>`;
+    const parts = String(x.key).startsWith('we:') ? ['estimated from boss-pull gear (≈ 1 per 30 min per weapon)'] : d.cast ? [`${d.cast} cast${d.cast === 1 ? '' : 's'}`] : [
+      d.apply ? `${d.apply} drink${d.apply === 1 ? '' : 's'} seen` : '', d.refresh ? `${d.refresh} re-applied while up` : '',
+      d.unseen ? `${d.unseen} unseen (it was up again after fading, or already up at the start)` : '',
+      d.byDur ? `at least ${d.byDur} to stay up at every moment it was seen, at ${d.dur} min each` : ''].filter(Boolean);
+    const seen = [d.snap ? `up at ${d.snap} boss pull${d.snap === 1 ? '' : 's'}` : '', d.remove ? `faded ${d.remove}×` : ''].filter(Boolean).join(', ');
+    return `<tr><td>${esc(x.name)}</td><td class="num">${x.n}</td><td class="dim small">${parts.join(' · ') || '—'}${seen ? ` <span class="dim">(${seen})</span>` : ''}</td></tr>`;
   }).join('');
   return `<div style="border-left:2px solid var(--gold-dim);padding-left:10px;"><table><thead><tr><th>Consumable</th><th class="num">Counted</th><th>From</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="dim">Nothing detected.</td></tr>'}</tbody></table>
     <div class="dim small">Raid window: ${Math.round(r.dbg.from / 60e3)}–${Math.round(r.dbg.to / 60e3)} min into the log.</div></div>`;
