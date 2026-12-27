@@ -250,9 +250,13 @@ async function readReport({ code, site }, progress) {
     for (const id of g.ids) { const a = actors.get(id); if (!a) continue; g.players[normalizeName(baseName(a.name))] ||= { name: baseName(a.name), cls: a.subType, fights: 0, u: {} }; }
     for (const f of g.fights) if (f.encounterID) for (const id of f.friendlyPlayers) { const p = P(g, id); if (p) p.fights++; }
     g.seen = new Set(); g.uses = new Map(); g.first = new Map(); g.prepop = new Set();
+    g.dbg = { all: 0, allBetween: 0, con: 0, conBetween: 0, det: new Map() };
   });
   function P(g, id) { const a = actors.get(id); return a && g.ids.has(id) ? g.players[normalizeName(baseName(a.name))] : null; }
   const segAt = ts => segs.find(g => ts >= g.from && ts <= g.to);
+  // Breakdown of how each count was reached (shown when you tap a raider; not saved)
+  const inFight = (g, ts) => g.fights.some(f => ts >= f.startTime && ts <= f.endTime);
+  const det = (g, k) => g.dbg.det.get(k) || g.dbg.det.set(k, { apply: 0, refresh: 0, remove: 0, before: 0, snap: 0, cast: 0, between: 0 }).get(k);
 
   // Buffs: each apply/refresh is one item; a buff already running when the raid started counts once
   progress(segs.length > 1 ? `Found ${segs.length} raids — counting consumables…` : 'Counting consumables…');
@@ -269,8 +273,12 @@ async function readReport({ code, site }, progress) {
       { c: code, s: t, e: hi }, site)).reportData.report.events;
     for (const e of ev.data) {
       const g = segAt(e.timestamp);
+      if (g) { g.dbg.all++; if (!inFight(g, e.timestamp)) g.dbg.allBetween++; }
       if (!g || !g.ids.has(e.targetID) || !consumableBuff(e.abilityGameID)) continue;
-      const k = e.targetID + ':' + e.abilityGameID;
+      const k = e.targetID + ':' + e.abilityGameID, d = det(g, k);
+      g.dbg.con++; if (!inFight(g, e.timestamp)) { g.dbg.conBetween++; d.between++; }
+      if (!g.seen.has(k) && e.type !== 'applybuff') d.before++;
+      d[e.type === 'applybuff' ? 'apply' : e.type === 'refreshbuff' ? 'refresh' : 'remove']++;
       if (!g.seen.has(k)) g.first.set(k, { ts: e.timestamp, type: e.type });
       if (!g.seen.has(k) && e.type !== 'applybuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
       if (e.type !== 'removebuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
@@ -297,7 +305,7 @@ async function readReport({ code, site }, progress) {
         if (x.g.prepop.has(k)) continue;
         // Never seen as an event: one pre-pop. Seen, but up at a pull BEFORE its first event and that
         // event is a fresh application: the earlier one ended unseen (e.g. at a death), so it's one more use.
-        if (!fe || (fe.type === 'applybuff' && x.f.startTime < fe.ts)) { x.g.uses.set(k, (x.g.uses.get(k) || 0) + 1); x.g.prepop.add(k); }
+        if (!fe || (fe.type === 'applybuff' && x.f.startTime < fe.ts)) { x.g.uses.set(k, (x.g.uses.get(k) || 0) + 1); x.g.prepop.add(k); det(x.g, k).snap++; }
       }
       (e.gear || []).forEach((gear, slot) => {
         if (!gear?.temporaryEnchant) return;
@@ -326,7 +334,7 @@ async function readReport({ code, site }, progress) {
       for (const e of ev.data) {
         const g = segAt(e.timestamp), p = g && P(g, e.sourceID); if (!p) continue;
         if (g.uses.has(e.sourceID + ':' + e.abilityGameID)) continue;
-        p.u[e.abilityGameID] = (p.u[e.abilityGameID] || 0) + 1;
+        p.u[e.abilityGameID] = (p.u[e.abilityGameID] || 0) + 1; det(g, e.sourceID + ':' + e.abilityGameID).cast++;
         g.names[e.abilityGameID] = KNOWN_CASTS[e.abilityGameID] || abil.get(e.abilityGameID) || `Spell ${e.abilityGameID}`;
       }
       ct = ev.nextPageTimestamp;
@@ -341,7 +349,9 @@ async function readReport({ code, site }, progress) {
     return { key, code, site, title: meta.title + (segs.length > 1 ? ` · ${g.zone}` : ''), zone: g.zone, size: ZONE_SIZE[g.zone] || (n <= 12 ? 10 : n <= 25 ? 20 : 40),
       date: raidDate(meta.startTime + g.fights[0].startTime), start: meta.startTime + g.fights[0].startTime,
       kills: boss.filter(f => f.kill).length, pulls: boss.length, players: g.players, names: g.names, items: {}, prices: {},
-      span: [g.fights[0].startTime, g.fights[g.fights.length - 1].endTime] };
+      span: [g.fights[0].startTime, g.fights[g.fights.length - 1].endTime],
+      dbg: { all: g.dbg.all, allBetween: g.dbg.allBetween, con: g.dbg.con, conBetween: g.dbg.conBetween, from: g.from, to: g.to,
+        det: Object.fromEntries([...g.dbg.det].map(([k, v]) => { const [id, aid] = k.split(':'); const a = actors.get(+id); return [normalizeName(baseName(a?.name)) + '|' + aid, v]; })) } };
   });
   return { raids, skipped, split: zoned };
 }
@@ -470,7 +480,7 @@ async function saveRaids(list) {
   const old = staleWhole(list[0]);
   if (old && !confirm(`This log was saved before as one raid (“${old.title}”). Replace it with the separate raid${list.length > 1 ? 's' : ''}?`)) return;
   for (const raid of list) {
-    const r = { ...raid, savedAt: new Date().toISOString() };
+    const r = { ...raid, savedAt: new Date().toISOString() }; delete r.dbg;
     store.raids = store.raids.filter(x => x.key !== r.key && !(old && x.key === old.key)).concat(r);
   }
   store.raids.sort((a, b) => a.start - b.start);
@@ -486,6 +496,20 @@ async function deleteRaid(key) {
   store.raids = store.raids.filter(x => x.key !== key);
   try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); }
   render();
+}
+const openDbg = new Set();
+function toggleDbg(k) { openDbg.has(k) ? openDbg.delete(k) : openDbg.add(k); renderAnalyze(); }
+function dbgHtml(r, p, s) {
+  const pk = normalizeName(p.name);
+  const rows = s.list.map(x => {
+    const d = r.dbg.det[pk + '|' + String(x.key).replace(/^we:.*/, '')] || r.dbg.det[pk + '|' + x.key] || {};
+    const parts = String(x.key).startsWith('we:') ? ['estimated from boss-pull gear (≈ 1 per 30 min per weapon)'] : [
+      d.apply ? `${d.apply} applied` : '', d.refresh ? `${d.refresh} re-applied while active` : '', d.before ? `${d.before} already up when the raid started` : '',
+      d.snap ? `${d.snap} seen only in a boss-pull snapshot` : '', d.cast ? `${d.cast} cast${d.cast === 1 ? '' : 's'}` : ''].filter(Boolean);
+    return `<tr><td>${esc(x.name)}</td><td class="num">${x.n}</td><td class="dim small">${parts.join(' + ') || '—'}${d.remove ? ` · ${d.remove} faded` : ''}${d.between ? ` · ${d.between} of these events between pulls` : ''}</td></tr>`;
+  }).join('');
+  return `<div style="border-left:2px solid var(--gold-dim);padding-left:10px;"><table><thead><tr><th>Consumable</th><th class="num">Counted</th><th>From</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="dim">Nothing detected.</td></tr>'}</tbody></table>
+    <div class="dim small">Raid window: ${Math.round(r.dbg.from / 60e3)}–${Math.round(r.dbg.to / 60e3)} min into the log.</div></div>`;
 }
 function pickResult(i) { current = results[i]; renderAnalyze(); }
 function setCurrentSize(v) { if (current) { current.size = +v; renderAnalyze(); } }
@@ -532,9 +556,11 @@ function renderAnalyze(keepMsg) {
         <div class="tile"><label>Avg per raider</label><div class="v">${fmtGold(rows.length ? total / rows.length : null, true)}</div></div>
       </div>
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
-        ${rows.map(({ p, s }) => `<tr><td>${nameHtml(p.name, p.cls)}<div class="dim small">${esc(p.cls || '')}</div></td>
-          <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>`).join('')}
+        ${rows.map(({ p, s }) => `<tr${r.dbg ? ` class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap to see how these were counted"` : ''}><td>${nameHtml(p.name, p.cls)}<div class="dim small">${esc(p.cls || '')}</div></td>
+          <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>
+          ${r.dbg && openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${dbgHtml(r, p, s)}</td></tr>` : ''}`).join('')}
       </tbody></table></div>
+      ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
       <h2>Raid totals by consumable</h2>
       <div class="scroll"><table><thead><tr><th>Consumable</th><th class="num">Used</th><th class="num">Raiders</th><th class="num">Price</th><th class="num">Total</th></tr></thead><tbody>
         ${top.map((x, i) => { const href = wowheadHref(x);
