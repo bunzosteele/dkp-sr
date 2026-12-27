@@ -180,7 +180,7 @@ function parseLink(s) {
 
 // What counts as a consumable. Buffs: known ids or consumable-looking names (minus class buffs).
 // Casts: potions, runes, explosives. Weapon oils/stones and pre-popped buffs: from the per-pull snapshot.
-const BUFF_NAME = /elixir|flask|potion|juju|zanza|scroll of|well fed|^food$|^drink$|firewater|sunfruit|stoneshield|wisdom|titans|supreme power|chromatic resistance|gift of arthas|troll's blood|mageblood|spirit of boar|strike of the scorpok|rage of ages|infallible mind|spiritual domination|rumsey|gordok|kreeg|noggenfogger|protection$/i;
+const BUFF_NAME = /^(greater |lesser )?(strength|agility|intellect|firepower|frost power|shadow power|armor|defense|fortitude)$|elixir|flask|potion|juju|zanza|scroll of|well fed|^food$|^drink$|firewater|sunfruit|stoneshield|wisdom|titans|supreme power|chromatic resistance|gift of arthas|troll's blood|mageblood|spirit of boar|strike of the scorpok|rage of ages|infallible mind|spiritual domination|rumsey|gordok|kreeg|noggenfogger|protection$/i;
 const NOT_CONSUMABLE = /^blessing|^greater blessing|^divine|^seal of|aura$|totem|^power word|^mark of|^gift of the wild|^arcane intellect|^arcane brilliance|^prayer of|^shadow protection$|^fire shield$/i;
 const CAST_NAME = /potion|restore mana|healing potion|\brune\b|sapper|grenade|dynamite|herbal tea|whipper root|jungle remedy|nightdragon/i;
 const KNOWN_BUFFS = { 17626: 'Flask of the Titans', 17627: 'Flask of Distilled Wisdom', 17628: 'Flask of Supreme Power', 17629: 'Flask of Chromatic Resistance',
