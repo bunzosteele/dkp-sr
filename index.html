@@ -249,7 +249,7 @@ async function readReport({ code, site }, progress) {
     g.players = {}; g.names = {};
     for (const id of g.ids) { const a = actors.get(id); if (!a) continue; g.players[normalizeName(baseName(a.name))] ||= { name: baseName(a.name), cls: a.subType, fights: 0, u: {} }; }
     for (const f of g.fights) if (f.encounterID) for (const id of f.friendlyPlayers) { const p = P(g, id); if (p) p.fights++; }
-    g.seen = new Set(); g.uses = new Map();
+    g.seen = new Set(); g.uses = new Map(); g.first = new Map(); g.prepop = new Set();
   });
   function P(g, id) { const a = actors.get(id); return a && g.ids.has(id) ? g.players[normalizeName(baseName(a.name))] : null; }
   const segAt = ts => segs.find(g => ts >= g.from && ts <= g.to);
@@ -271,6 +271,7 @@ async function readReport({ code, site }, progress) {
       const g = segAt(e.timestamp);
       if (!g || !g.ids.has(e.targetID) || !consumableBuff(e.abilityGameID)) continue;
       const k = e.targetID + ':' + e.abilityGameID;
+      if (!g.seen.has(k)) g.first.set(k, { ts: e.timestamp, type: e.type });
       if (!g.seen.has(k) && e.type !== 'applybuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
       if (e.type !== 'removebuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
       g.seen.add(k);
@@ -292,8 +293,11 @@ async function readReport({ code, site }, progress) {
         const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
         if (au.name && !abil.has(aid)) abil.set(aid, au.name);
         if (!consumableBuff(aid)) continue;
-        const k = e.sourceID + ':' + aid;
-        if (!x.g.seen.has(k)) { x.g.uses.set(k, 1); x.g.seen.add(k); }
+        const k = e.sourceID + ':' + aid, fe = x.g.first.get(k);
+        if (x.g.prepop.has(k)) continue;
+        // Never seen as an event: one pre-pop. Seen, but up at a pull BEFORE its first event and that
+        // event is a fresh application: the earlier one ended unseen (e.g. at a death), so it's one more use.
+        if (!fe || (fe.type === 'applybuff' && x.f.startTime < fe.ts)) { x.g.uses.set(k, (x.g.uses.get(k) || 0) + 1); x.g.prepop.add(k); }
       }
       (e.gear || []).forEach((gear, slot) => {
         if (!gear?.temporaryEnchant) return;
