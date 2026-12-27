@@ -674,13 +674,65 @@ function setSort(col) { sortState = { col, dir: sortState.col === col ? -sortSta
 
 function renderRaids() {
   const raids = filteredRaids().slice().reverse();
-  $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Gold</th><th></th></tr></thead><tbody>
+  $('main').innerHTML = `${sizeFilterHtml()}<div class="card">
+    ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
+      <button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button></div>` : ''}
+    <div id="msg" class="msg"></div>
+    <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Gold</th><th></th></tr></thead><tbody>
     ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
         <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num gold">${fmtGold(g, true)}</td>
-        <td class="num">${writeToken ? `<button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
+        <td class="num" style="white-space:nowrap;">${writeToken ? `<button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="event.stopPropagation();reimportOne('${r.key}')">Re-import</button>
+          <button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
       || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div></div>`;
+}
+// ── Re-import: read a saved raid's log again with today's rules ──
+// Keeps the raid's frozen prices and size; anything newly detected is priced at the raid's date.
+// An old whole-log save whose log now splits into several raids is replaced by all of them.
+let reimporting = false;
+async function reimportRaid(key, progress) {
+  const old = store.raids.find(r => r.key === key); if (!old) return 0;
+  const { raids } = await readReport({ code: old.code, site: old.site || WCL_SITE }, progress);
+  let fresh = raids.filter(r => r.key === old.key);
+  if (!fresh.length && old.key === old.code) fresh = raids;                       // was saved whole; now split
+  if (!fresh.length) fresh = raids.filter(r => r.zone === old.zone).slice(0, 1);
+  if (!fresh.length) throw new Error(`“${old.title}”: that raid wasn't found in the log any more`);
+  for (const r of fresh) {
+    const prev = store.raids.find(x => x.key === r.key) || old;
+    r.items = { ...prev.items }; r.prices = { ...prev.prices };
+    if (r.key === prev.key && prev.size) r.size = prev.size;   // same raid: keep its (maybe hand-set) size
+    await priceRaid(r, progress);
+    delete r.dbg; r.savedAt = new Date().toISOString();
+  }
+  const keys = new Set(fresh.map(r => r.key));
+  store.raids = store.raids.filter(x => x.key !== old.key && !keys.has(x.key)).concat(fresh).sort((a, b) => a.start - b.start);
+  return fresh.length;
+}
+async function reimportOne(key) {
+  if (!writeToken || reimporting) return;
+  reimporting = true; render();
+  const r = store.raids.find(x => x.key === key);
+  try {
+    const n = await reimportRaid(key, t => setMsg(`${esc(r.title)}: ${t}`, 'busy'));
+    await saveStore();
+    reimporting = false; render(); setMsg(`Re-imported ${esc(r.title)}${n > 1 ? ` (now ${n} separate raids)` : ''}.`, 'ok');
+  } catch (e) { reimporting = false; render(); setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
+}
+async function reimportAll() {
+  if (!writeToken || reimporting) return;
+  const list = filteredRaids().map(r => r.key);
+  if (!confirm(`Re-import all ${list.length} raids? This reads every log again and takes a little while.`)) return;
+  reimporting = true; render();
+  let done = 0; const failed = [];
+  for (const key of list) {
+    const r = store.raids.find(x => x.key === key); if (!r) continue;
+    try { await reimportRaid(key, t => setMsg(`(${done + 1}/${list.length}) ${esc(r.title)}: ${t}`, 'busy')); done++; }
+    catch (e) { failed.push(`${r.title}: ${e.message}`); }
+  }
+  try { await saveStore(); } catch (e) { failed.push('Saving: ' + e.message); await loadStore().catch(() => {}); }
+  reimporting = false; render();
+  setMsg(`Re-imported ${done} of ${list.length} raids.${failed.length ? ' Problems: ' + failed.map(esc).join(' · ') : ''}`, failed.length ? 'err' : 'ok');
 }
 function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; history.replaceState(null, '', '#log=' + r.code); view = 'analyze'; render(); }
 
