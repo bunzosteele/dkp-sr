@@ -100,7 +100,7 @@
 let CF_WORKER_URL = '', KV_PREFIX = 'wf/', WCL_SITE = 'forever', WOWHEAD_BRANCH = 'forever';
 let AH = { region: 'us', set: 'B', faction: 'alliance' };   // US · Normal (PvE) · Alliance
 let writeToken = localStorage.getItem('writeToken') || '';
-let store = { raids: [] }, loadedV = 0;
+let store = { raids: [], included: [] }, loadedV = 0;
 let current = null;          // the raid on the Analyze page (saved or not)
 let view = 'analyze', sizeFilter = localStorage.getItem('sizeFilter') || 'all', memberKey = '';
 let sortState = { col: 'att', dir: -1 };
@@ -142,13 +142,13 @@ async function loadStore() {
   if (r.status === 404) return;
   if (!r.ok) throw new Error('Loading saved raids failed (HTTP ' + r.status + ')');
   const d = await r.json();
-  store = { raids: Array.isArray(d.raids) ? d.raids : [] }; loadedV = d._v || 0;
+  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [] }; loadedV = d._v || 0;
   store.raids.forEach(r => { r.key ||= r.code; });
 }
 async function saveStore() {
   const cur = await fetch(kvUrl(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
   if (cur && (cur._v || 0) > loadedV) throw new Error('Someone else saved since this page loaded — reload and try again.');
-  const body = { _v: loadedV + 1, raids: store.raids };
+  const body = { _v: loadedV + 1, raids: store.raids, included: store.included };
   const r = await fetch(kvUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Token': writeToken }, body: JSON.stringify(body) });
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error('Save failed: ' + (j.error || r.status)); }
   loadedV = body._v;
@@ -507,10 +507,30 @@ function sizeFilterHtml() {
 }
 function setSize(s) { sizeFilter = s; localStorage.setItem('sizeFilter', s); render(); }
 // Per member over the filtered raids. Attendance counts from their first raid in the filter.
-function memberStats(raids = filteredRaids()) {
+// Pugs and one-off fill-ins stay out of the history: a member is listed once they've been in
+// 2+ different saved logs, or an officer turned them on (store.included). The Analyze page
+// always shows everyone.
+function logCounts() {
   const m = new Map();
+  for (const r of store.raids) for (const k of Object.keys(r.players)) (m.get(k) || m.set(k, new Set()).get(k)).add(r.code);
+  return m;
+}
+function listedSet() {
+  const c = logCounts(), out = new Set(store.included);
+  for (const [k, logs] of c) if (logs.size >= 2) out.add(k);
+  return out;
+}
+async function toggleInclude(k) {
+  if (!writeToken) return;
+  store.included = store.included.includes(k) ? store.included.filter(x => x !== k) : [...store.included, k];
+  try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); }
+  render();
+}
+function memberStats(raids = filteredRaids(), { all = false } = {}) {
+  const m = new Map(), listed = all ? null : listedSet();
   raids.forEach((r, i) => {
     for (const [k, p] of Object.entries(r.players)) {
+      if (listed && !listed.has(k)) continue;
       const s = spend(r, p);
       const e = m.get(k) || { key: k, name: p.name, cls: p.cls, first: i, raids: [] };
       e.name = p.name; e.cls = p.cls || e.cls;
@@ -545,28 +565,36 @@ function renderMembers() {
   const val = { name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, last: e => e.last };
   stats.sort((a, b) => { const x = val[sortState.col](a), y = val[sortState.col](b); return (x < y ? -1 : x > y ? 1 : 0) * sortState.dir || a.name.localeCompare(b.name); });
   const th = (label, col, cls = '') => `<th class="sort ${cls}" onclick="setSort('${col}')">${label}${sortState.col === col ? (sortState.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
-  const raids = filteredRaids();
+  const raids = filteredRaids(), counts = logCounts();
+  const hidden = memberStats(raids, { all: true }).filter(e => !listedSet().has(e.key)).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
       ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
     ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
-      return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}</div></td>
+      const manual = store.included.includes(e.key) && (counts.get(e.key)?.size || 0) < 2;
+      return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}${manual ? ` · added by hand${writeToken ? ` <a class="link" onclick="event.stopPropagation();toggleInclude('${e.key}')" title="Hide again until they're in a 2nd log">✕</a>` : ''}` : ''}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td>
         <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
         <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
-  </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>`;
+  </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>
+  ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Seen in only one log (${hidden.length}) — hidden from Members, Compare and guild averages</summary>
+    <div class="note" style="margin-bottom:6px;">They're listed automatically once they show up in a second log.${writeToken ? ' Officers can add someone now.' : ''}</div>
+    <div class="scroll"><table><tbody>${hidden.map(e => `<tr><td>${nameHtml(e.name, e.cls)} <span class="dim small">${esc(e.cls || '')}</span></td>
+      <td class="dim small">${e.raids.map(x => `${fmtShort(x.r.date)} ${esc(x.r.zone)}`).join(', ')}</td>
+      <td class="num">${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}`;
 }
 function openMember(k) { memberKey = k; view = 'member'; render(); }
 
 function renderMember() {
-  const raids = filteredRaids(), e = memberStats(raids).find(x => x.key === memberKey);
+  const raids = filteredRaids(), e = memberStats(raids, { all: true }).find(x => x.key === memberKey), listed = listedSet();
   if (!e) { $('main').innerHTML = `${sizeFilterHtml()}<div class="card dim">No saved raids for this member with this filter. <a class="link" onclick="go('members')">← Members</a></div>`; return; }
-  const guildAvg = raids.map(r => avg(Object.values(r.players).map(p => spend(r, p).copper)));
+  const guildAvg = raids.map(r => avg(Object.entries(r.players).filter(([k]) => listed.has(k)).map(([, p]) => spend(r, p).copper)));
   const totals = {};
   for (const x of e.raids) for (const u of x.s.list) { const t = (totals[u.key] ||= { ...u, n: 0, copper: 0 }); t.n += u.n; t.copper += u.copper; }
   $('main').innerHTML = `${sizeFilterHtml()}
     <div class="card"><a class="link" onclick="go('members')">← Members</a>
-      <div style="font-family:Cinzel,serif;font-size:24px;margin-top:6px;">${nameHtml(e.name, e.cls)} <span class="dim" style="font-size:15px;">${esc(e.cls || '')}</span></div>
+      <div style="font-family:Cinzel,serif;font-size:24px;margin-top:6px;">${nameHtml(e.name, e.cls)} <span class="dim" style="font-size:15px;">${esc(e.cls || '')}</span>
+        ${!listed.has(e.key) ? `<span class="tag">hidden — one log</span> ${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}` : ''}</div>
       <div class="tiles">
         <div class="tile"><label>Attendance</label><div class="v">${Math.round(e.att)}%</div><div class="dim small">${e.attended} of ${e.possible} raids</div></div>
         <div class="tile"><label>Avg gold / raid</label><div class="v">${fmtGold(e.gold, true)}</div><div class="dim small">guild ${fmtGold(avg(memberStats(raids).map(x => x.gold).filter(v => v != null)), true)}</div></div>
