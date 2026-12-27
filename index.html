@@ -160,9 +160,15 @@ async function wcl(query, variables, site) {
   const headers = { 'Content-Type': 'application/json' };
   if (writeToken) headers['X-Token'] = writeToken;
   const r = await fetch(`${CF_WORKER_URL}/wcl/${site}`, { method: 'POST', headers, body: JSON.stringify({ query, variables }) });
-  const j = await r.json().catch(() => ({}));
-  if (r.status === 401 || r.status === 403) throw new Error(writeToken ? 'The Worker rejected the write token — sign out and enter it again.' : 'Looking up logs is officers-only for now (the Worker needs an update). Officers: enter the write token at the bottom of the page.');
-  if (!r.ok || j.error) throw new Error(j.error || 'Warcraft Logs HTTP ' + r.status);
+  const text = await r.text();
+  let j = {}; try { j = JSON.parse(text); } catch (_) {}
+  // The Worker's own refusals say "Unauthorized" / "Officers only"; anything else is Warcraft Logs' reply passed through
+  if (j.error === 'Unauthorized') throw new Error('The Worker rejected the write token — sign out and enter it again.');
+  if (j.error === 'Officers only') throw new Error('The Worker only allows officers to look up logs.');
+  if (!r.ok || j.error) {
+    const why = j.error || j.message || j.errors?.[0]?.message || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    throw new Error(`Warcraft Logs refused the request (HTTP ${r.status})${why ? ': ' + why : ''}`);
+  }
   if (j.errors?.length) throw new Error('Warcraft Logs: ' + j.errors[0].message);
   return j.data;
 }
