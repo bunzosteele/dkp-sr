@@ -100,7 +100,7 @@
 let CF_WORKER_URL = '', KV_PREFIX = 'wf/', WCL_SITE = 'forever', WOWHEAD_BRANCH = 'forever';
 let AH = { region: 'us', set: 'B', faction: 'alliance' };   // US · Normal (PvE) · Alliance
 let writeToken = localStorage.getItem('writeToken') || '';
-let store = { raids: [], included: [] }, loadedV = 0;
+let store = { raids: [], included: [], itemMap: {} }, loadedV = 0;
 let current = null;          // the raid on the Analyze page (saved or not)
 let view = 'analyze', sizeFilter = localStorage.getItem('sizeFilter') || 'all', memberKey = '';
 let sortState = { col: 'att', dir: -1 };
@@ -142,13 +142,13 @@ async function loadStore() {
   if (r.status === 404) return;
   if (!r.ok) throw new Error('Loading saved raids failed (HTTP ' + r.status + ')');
   const d = await r.json();
-  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [] }; loadedV = d._v || 0;
+  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [], itemMap: d.itemMap && typeof d.itemMap === 'object' ? d.itemMap : {} }; loadedV = d._v || 0;
   store.raids.forEach(r => { r.key ||= r.code; });
 }
 async function saveStore() {
   const cur = await fetch(kvUrl(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
   if (cur && (cur._v || 0) > loadedV) throw new Error('Someone else saved since this page loaded — reload and try again.');
-  const body = { _v: loadedV + 1, raids: store.raids, included: store.included };
+  const body = { _v: loadedV + 1, raids: store.raids, included: store.included, itemMap: store.itemMap };
   const r = await fetch(kvUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Token': writeToken }, body: JSON.stringify(body) });
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error('Save failed: ' + (j.error || r.status)); }
   loadedV = body._v;
@@ -372,34 +372,68 @@ async function itemByName(name) {
   localStorage.setItem('itemByName', JSON.stringify(nameCache));
   return nameCache[key];
 }
+// Item matches an officer set by hand (e.g. which food a "Well Fed" buff came from), for every raid:
+// store.itemMap = { abilityKey: { id, name } }. These win over the built-in map and the name search.
+const manualItem = k => store.itemMap?.[k] || null;
+const isWellFed = n => /^well fed$/i.test(String(n || '').replace(/\s*\(.*\)$/, '').trim());
+async function priceOn(it, date) {
+  const house = await houseId();
+  const j = await umbral(`/history/${it}?region=${AH.region}&house=${house}&period=all`);
+  const f = j.fields || ['ts', 'minp', 'mkt', 'med', 'qty'];
+  const pts = (j.points || []).map(p => ({ day: new Date(p[f.indexOf('ts')] * 1000).toISOString().slice(0, 10), v: p[f.indexOf('mkt')] || p[f.indexOf('med')] || p[f.indexOf('minp')] })).filter(p => p.v);
+  const pick = pts.filter(p => p.day <= date).pop() || pts[0];   // that day, else closest before, else first
+  return pick ? Math.round(pick.v) : null;
+}
 async function priceRaid(raid, progress) {
   progress('Looking up auction house prices…');
   const keys = [...new Set(Object.values(raid.players).flatMap(p => Object.keys(p.u)))];
-  await pool(keys, 4, async k => { if (raid.items[k] === undefined) raid.items[k] = DEFAULT_ITEM[k] ?? await itemByName(raid.names[k]).catch(() => 0); });
-  const house = await houseId();
-  const items = [...new Set(Object.values(raid.items).filter(Boolean))].filter(it => raid.prices[it] === undefined);
-  await pool(items, 4, async it => {
-    try {
-      const j = await umbral(`/history/${it}?region=${AH.region}&house=${house}&period=all`);
-      const f = j.fields || ['ts', 'minp', 'mkt', 'med', 'qty'];
-      const pts = (j.points || []).map(p => ({ day: new Date(p[f.indexOf('ts')] * 1000).toISOString().slice(0, 10), v: p[f.indexOf('mkt')] || p[f.indexOf('med')] || p[f.indexOf('minp')] })).filter(p => p.v);
-      const pick = pts.filter(p => p.day <= raid.date).pop() || pts[0];   // that day, else closest before, else first
-      raid.prices[it] = pick ? Math.round(pick.v) : null;
-    } catch (e) { raid.prices[it] = null; }
+  await pool(keys, 4, async k => {
+    if (raid.items[k] !== undefined) return;
+    raid.items[k] = manualItem(k)?.id ?? DEFAULT_ITEM[k] ?? (isWellFed(raid.names[k]) ? 0 : await itemByName(raid.names[k]).catch(() => 0));
   });
-  raid.priceHouse = house;
+  raid.priceHouse = await houseId();
+  const items = [...new Set(keys.map(k => manualItem(k)?.id || raid.items[k]).filter(Boolean))].filter(it => raid.prices[it] === undefined);
+  await pool(items, 4, async it => { try { raid.prices[it] = await priceOn(it, raid.date); } catch (e) { raid.prices[it] = null; } });
+}
+// Officers: "this consumable is that item". Re-prices every raid that used it, at each raid's own date.
+async function setItemFor(k, inputId) {
+  const q = $(inputId)?.value.trim(); if (!q || !writeToken) return;
+  let hit;
+  try {
+    const idm = q.match(/item=(\d+)/) || q.match(/^(\d+)$/);
+    if (idm) hit = { id: +idm[1], name: q };
+    else {
+      const j = await umbral(`/search?q=${encodeURIComponent(q)}&limit=10`);
+      const list = j.items || [];
+      hit = list.find(it => normalizeName(it.name) === normalizeName(q)) || list[0];
+      if (!hit) return alert(`No auction house item called “${q}”.`);
+      if (normalizeName(hit.name) !== normalizeName(q) && !confirm(`Use “${hit.name}”?`)) return;
+    }
+  } catch (e) { return alert(e.message); }
+  store.itemMap[k] = { id: hit.id, name: hit.name };
+  setMsg('Pricing…', 'busy');
+  const touched = [...store.raids, ...results.filter(r => !store.raids.includes(r))].filter(r => Object.values(r.players).some(p => p.u?.[k]));
+  for (const r of touched) {
+    r.items[k] = hit.id;
+    if (r.prices[hit.id] == null) { try { r.prices[hit.id] = await priceOn(hit.id, r.date); } catch (e) { r.prices[hit.id] = null; } }
+  }
+  try { await saveStore(); const n = new Set(touched.map(r => r.key)).size; setMsg(`Matched to ${esc(hit.name)}${n > 1 ? ` in ${n} raids` : ''}.`, 'ok'); }
+  catch (e) { setMsg(esc(e.message), 'err'); }
+  const keep = $('msg')?.outerHTML; render(); if (keep && $('msg')) $('msg').outerHTML = keep;
 }
 // One player's consumables in one raid, priced: { copper, list: [{ key, name, n, item, each, copper }] }
 function spend(raid, p) {
   const list = Object.entries(p.u || {}).map(([k, n]) => {
-    const item = raid.items?.[k] || 0, each = item ? raid.prices?.[item] ?? null : null;
-    return { key: k, name: raid.names?.[k] || k, n, item, each, copper: each ? each * n : 0 };
+    const m = manualItem(k), item = m?.id || raid.items?.[k] || 0, each = item ? raid.prices?.[item] ?? null : null;
+    return { key: k, name: m?.name || raid.names?.[k] || k, n, item, each, copper: each ? each * n : 0 };
   }).sort((a, b) => b.copper - a.copper || b.n - a.n);
   return { copper: list.reduce((a, x) => a + x.copper, 0), list, count: list.reduce((a, x) => a + x.n, 0) };
 }
+// Links: the item when we know it; otherwise the buff's spell (its Wowhead tooltip shows what it gives)
+function wowheadHref(x) { return x.item ? `https://www.wowhead.com/${WOWHEAD_BRANCH}/item=${x.item}` : /^\d+$/.test(x.key) ? `https://www.wowhead.com/${WOWHEAD_BRANCH}/spell=${x.key}` : null; }
 function useChip(x) {
   const tip = `${x.name}: ${x.n}×${String(x.key).startsWith('we:') ? ' (estimated)' : ''}${x.each ? ` · ${fmtGold(x.each)} each` : ' · no auction house price'}`;
-  const nm = x.item ? `<a href="https://www.wowhead.com/${WOWHEAD_BRANCH}/item=${x.item}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name);
+  const href = wowheadHref(x), nm = href ? `<a href="${href}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name);
   return `<span class="use${x.each ? '' : ' nop'}" title="${esc(tip)}">${nm} <b>×${x.n}</b>${x.copper ? `<span class="g">${fmtGold(x.copper)}</span>` : ''}</span>`;
 }
 
@@ -499,12 +533,15 @@ function renderAnalyze(keepMsg) {
       </tbody></table></div>
       <h2>Raid totals by consumable</h2>
       <div class="scroll"><table><thead><tr><th>Consumable</th><th class="num">Used</th><th class="num">Raiders</th><th class="num">Price</th><th class="num">Total</th></tr></thead><tbody>
-        ${top.map(x => `<tr><td>${x.item ? `<a class="link" href="https://www.wowhead.com/${WOWHEAD_BRANCH}/item=${x.item}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}</td><td class="num">${x.n}</td><td class="num dim">${x.users}</td>
-          <td class="num dim">${x.each ? fmtGold(x.each) : '—'}</td><td class="num gold">${x.copper ? fmtGold(x.copper) : '—'}</td></tr>`).join('')}
+        ${top.map((x, i) => { const href = wowheadHref(x);
+          return `<tr><td>${href ? `<a class="link" href="${href}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}${manualItem(x.key) ? ' <span class="dim small">(matched by hand)</span>' : ''}
+            ${!x.each && writeToken ? `<div class="row" style="margin-top:4px;"><input id="map_${i}" style="width:200px;padding:4px 8px;font-size:14px;" placeholder="${isWellFed(x.name) ? 'Which food? e.g. Spicy Smoothie' : 'Item name or Wowhead id'}" onkeydown="if(event.key==='Enter')setItemFor('${esc(x.key)}','map_${i}')"><button class="btn small ghost" onclick="setItemFor('${esc(x.key)}','map_${i}')">Match</button></div>` : ''}</td>
+            <td class="num">${x.n}</td><td class="num dim">${x.users}</td>
+            <td class="num dim">${x.each ? fmtGold(x.each) : '—'}</td><td class="num gold">${x.copper ? fmtGold(x.copper) : '—'}</td></tr>`; }).join('')}
       </tbody></table></div>
       <div class="note">Gold is an estimate at ${fmtShort(r.date)} auction house prices (US Normal, Alliance). Buffs count each time they were applied; potions, runes and explosives each cast;
-        weapon oils and stones ≈ one per 30 minutes per weapon. A buff taken before logging started that lasted the whole log can't be seen, so start logging at invite.
-        ${unpriced ? `${unpriced} consumable${unpriced === 1 ? ' has' : 's have'} no auction house price (dashed) and count as 0g.` : ''}</div>
+        weapon oils and stones ≈ one per 30 minutes per weapon; a buff that was already up at a boss pull counts once.
+        ${unpriced ? `${unpriced} consumable${unpriced === 1 ? ' has' : 's have'} no auction house price (dashed) and count as 0g${writeToken ? ' — match them to an item in the table above (all food buffs are called “Well Fed”; hover one to see what it gave)' : ''}.` : ''}</div>
     </div>`;
   } else {
     html += `<div class="note" style="text-align:center;">Anyone can analyze a log. Officers with the write token can save it, which adds it to attendance and history.</div>`;
