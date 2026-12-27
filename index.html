@@ -143,6 +143,7 @@ async function loadStore() {
   if (!r.ok) throw new Error('Loading saved raids failed (HTTP ' + r.status + ')');
   const d = await r.json();
   store = { raids: Array.isArray(d.raids) ? d.raids : [] }; loadedV = d._v || 0;
+  store.raids.forEach(r => { r.key ||= r.code; });
 }
 async function saveStore() {
   const cur = await fetch(kvUrl(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
@@ -202,84 +203,132 @@ const DEFAULT_ITEM = { 17626: 13510, 17627: 13511, 17628: 13512, 17629: 13513, 1
   17531: 13444, 17530: 13443, 17534: 13446, 16666: 12662, 27869: 20520, 13241: 10646, 19769: 15993,
   'we:2506': 18262, 'we:1643': 12404, 'we:1703': 12643, 'we:2628': 20749, 'we:2629': 20748, 'we:2627': 20750, 'we:2625': 20747, 'we:2685': 23123, 'we:2684': 23122, 'we:25': 3824, 'we:26': 3829 };
 
+// One log can hold several raids (e.g. Onyxia then Barrow Deeps) plus non-raid stretches
+// (a dungeon, a city, world content). Every fight, trash included, knows its zone, so the log
+// is split into one raid per run of fights in a raid zone — a zone with at least one boss and
+// more than 5 players. Everything else is dropped. Each raid gets its own attendance (people in
+// its fights), its own consumables (used from the end of the last fight somewhere else — so the
+// buffing before the first pull counts — until just after its last fight) and its own save.
 async function readReport({ code, site }, progress) {
   progress('Reading the log…');
-  const meta = (await wcl(`query($c:String!){ reportData{ report(code:$c){ title startTime endTime zone{name}
+  const q = zoned => `query($c:String!){ reportData{ report(code:$c){ title startTime endTime zone{name}
       masterData{ actors(type:"Player"){ id name subType } abilities{ gameID name } }
-      fights(killType:Encounters){ id name kill startTime endTime friendlyPlayers } } } }`, { c: code }, site)).reportData.report;
+      fights{ id name encounterID kill startTime endTime friendlyPlayers ${zoned ? 'gameZone{ id name }' : ''} } } } }`;
+  let meta, zoned = true;
+  try { meta = (await wcl(q(true), { c: code }, site)).reportData.report; }
+  catch (e) { if (!/gameZone/i.test(e.message)) throw e; zoned = false; meta = (await wcl(q(false), { c: code }, site)).reportData.report; }
   if (!meta) throw new Error('Report not found — is the log public?');
   const actors = new Map(meta.masterData.actors.map(a => [a.id, a]));
   const abil = new Map((meta.masterData.abilities || []).map(a => [a.gameID, a.name]));
-  const fights = meta.fights || [], end = meta.endTime - meta.startTime;
-  const players = {}, names = {};
-  const P = id => { const a = actors.get(id); if (!a) return null; const k = normalizeName(baseName(a.name)); return (players[k] ||= { name: baseName(a.name), cls: a.subType, fights: 0, u: {} }); };
-  for (const a of meta.masterData.actors) P(a.id);                     // present = anywhere in the log
-  const inBoss = new Set();
-  for (const f of fights) for (const id of f.friendlyPlayers || []) { const p = P(id); if (p) { p.fights++; inBoss.add(id); } }
+  const all = (meta.fights || []).filter(f => (f.friendlyPlayers || []).length).sort((a, b) => a.startTime - b.startTime);
+  const end = meta.endTime - meta.startTime;
 
-  // Buffs: each apply/refresh is one item; a buff already running when logging started counts once
-  progress('Counting consumables…');
-  const seen = new Set(), uses = new Map(), isCon = new Map();
+  // ── split into raids ──
+  const zoneKey = f => zoned && f.gameZone ? f.gameZone.id : 0;
+  const zoneName = f => zoned && f.gameZone ? f.gameZone.name : (meta.zone?.name || '');
+  const zinfo = new Map();
+  for (const f of all) {
+    const z = zinfo.get(zoneKey(f)) || { name: zoneName(f), fights: 0, bosses: 0, players: new Set(), ms: 0 };
+    z.fights++; z.ms += f.endTime - f.startTime; if (f.encounterID) z.bosses++;
+    for (const id of f.friendlyPlayers) z.players.add(id);
+    zinfo.set(zoneKey(f), z);
+  }
+  const isRaid = k => { const z = zinfo.get(k); return z.bosses > 0 && (!!ZONE_SIZE[z.name] || z.players.size > 5); };
+  const segs = [];
+  for (const f of all) {
+    if (!isRaid(zoneKey(f))) continue;
+    const last = segs[segs.length - 1];
+    if (last && last.zk === zoneKey(f)) last.fights.push(f); else segs.push({ zk: zoneKey(f), zone: zoneName(f), fights: [f] });
+  }
+  const skipped = [...zinfo].filter(([k]) => !isRaid(k)).map(([, z]) => ({ zone: z.name || 'Unknown zone', fights: z.fights, bosses: z.bosses, minutes: Math.round(z.ms / 60e3) }));
+  if (!segs.length) throw new Error('No raid in this log — no boss fights with more than 5 players' + (skipped.length ? ` (found: ${skipped.map(x => x.zone).join(', ')})` : '') + '.');
+  segs.forEach((g, i) => {
+    g.from = Math.max(0, ...all.filter(f => f.endTime <= g.fights[0].startTime && zoneKey(f) !== g.zk).map(f => f.endTime));
+    g.to = i < segs.length - 1 ? Math.min(segs[i + 1].fights[0].startTime, g.fights[g.fights.length - 1].endTime + 5 * 60e3) : end;
+    g.ids = new Set(g.fights.flatMap(f => f.friendlyPlayers));
+    g.players = {}; g.names = {};
+    for (const id of g.ids) { const a = actors.get(id); if (!a) continue; g.players[normalizeName(baseName(a.name))] ||= { name: baseName(a.name), cls: a.subType, fights: 0, u: {} }; }
+    for (const f of g.fights) if (f.encounterID) for (const id of f.friendlyPlayers) { const p = P(g, id); if (p) p.fights++; }
+    g.seen = new Set(); g.uses = new Map();
+  });
+  function P(g, id) { const a = actors.get(id); return a && g.ids.has(id) ? g.players[normalizeName(baseName(a.name))] : null; }
+  const segAt = ts => segs.find(g => ts >= g.from && ts <= g.to);
+
+  // Buffs: each apply/refresh is one item; a buff already running when the raid started counts once
+  progress(segs.length > 1 ? `Found ${segs.length} raids — counting consumables…` : 'Counting consumables…');
+  const isCon = new Map();
   const consumableBuff = id => {
     if (!isCon.has(id)) { const n = abil.get(id) || ''; isCon.set(id, !!KNOWN_BUFFS[id] || (BUFF_NAME.test(n) && !NOT_CONSUMABLE.test(n))); }
     return isCon.get(id);
   };
-  let t = 0;
+  const lo = segs[0].from, hi = segs[segs.length - 1].to;
+  let t = lo;
   for (let page = 0; t != null && page < 60; page++) {
     const ev = (await wcl(`query($c:String!,$s:Float,$e:Float){ reportData{ report(code:$c){
         events(dataType:Buffs, startTime:$s, endTime:$e, limit:10000, filterExpression:"type in (\\"applybuff\\",\\"refreshbuff\\",\\"removebuff\\")"){ data nextPageTimestamp } } } }`,
-      { c: code, s: t, e: end }, site)).reportData.report.events;
+      { c: code, s: t, e: hi }, site)).reportData.report.events;
     for (const e of ev.data) {
-      if (!actors.has(e.targetID) || !consumableBuff(e.abilityGameID)) continue;
+      const g = segAt(e.timestamp);
+      if (!g || !g.ids.has(e.targetID) || !consumableBuff(e.abilityGameID)) continue;
       const k = e.targetID + ':' + e.abilityGameID;
-      if (!seen.has(k) && e.type !== 'applybuff') uses.set(k, (uses.get(k) || 0) + 1);
-      if (e.type !== 'removebuff') uses.set(k, (uses.get(k) || 0) + 1);
-      seen.add(k);
+      if (!g.seen.has(k) && e.type !== 'applybuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
+      if (e.type !== 'removebuff') g.uses.set(k, (g.uses.get(k) || 0) + 1);
+      g.seen.add(k);
     }
     t = ev.nextPageTimestamp;
   }
-  for (const [k, n] of uses) { const [tid, aid] = k.split(':').map(Number); const p = P(tid); p.u[aid] = (p.u[aid] || 0) + n; names[aid] = KNOWN_BUFFS[aid] || abil.get(aid) || `Buff ${aid}`; }
+  for (const g of segs) for (const [k, n] of g.uses) {
+    const [tid, aid] = k.split(':').map(Number), p = P(g, tid); if (!p) continue;
+    p.u[aid] = (p.u[aid] || 0) + n; g.names[aid] = KNOWN_BUFFS[aid] || abil.get(aid) || `Buff ${aid}`;
+  }
 
   // Casts: potions, runes, explosives — one cast, one item (skipped if already counted as a buff)
   const castIds = (meta.masterData.abilities || []).filter(a => KNOWN_CASTS[a.gameID] || (CAST_NAME.test(a.name || '') && !KNOWN_BUFFS[a.gameID])).map(a => a.gameID);
   if (castIds.length) {
-    let ct = 0;
+    let ct = lo;
     for (let page = 0; ct != null && page < 30; page++) {
       const ev = (await wcl(`query($c:String!,$s:Float,$e:Float,$f:String){ reportData{ report(code:$c){
           events(dataType:Casts, startTime:$s, endTime:$e, limit:10000, filterExpression:$f){ data nextPageTimestamp } } } }`,
-        { c: code, s: ct, e: end, f: `type = "cast" and ability.id in (${castIds.join(',')})` }, site)).reportData.report.events;
+        { c: code, s: ct, e: hi, f: `type = "cast" and ability.id in (${castIds.join(',')})` }, site)).reportData.report.events;
       for (const e of ev.data) {
-        const p = P(e.sourceID); if (!p) continue;
-        if (uses.has(e.sourceID + ':' + e.abilityGameID)) continue;
+        const g = segAt(e.timestamp), p = g && P(g, e.sourceID); if (!p) continue;
+        if (g.uses.has(e.sourceID + ':' + e.abilityGameID)) continue;
         p.u[e.abilityGameID] = (p.u[e.abilityGameID] || 0) + 1;
-        names[e.abilityGameID] = KNOWN_CASTS[e.abilityGameID] || abil.get(e.abilityGameID) || `Spell ${e.abilityGameID}`;
+        g.names[e.abilityGameID] = KNOWN_CASTS[e.abilityGameID] || abil.get(e.abilityGameID) || `Spell ${e.abilityGameID}`;
       }
       ct = ev.nextPageTimestamp;
     }
   }
 
   // Weapon oils & stones: ≈ one per 30 minutes each weapon was seen with it (estimate)
-  if (fights.length) {
+  const bossFights = segs.flatMap(g => g.fights.filter(f => f.encounterID).map(f => ({ f, g })));
+  if (bossFights.length) {
     const ci = (await wcl(`query($c:String!,$f:[Int]){ reportData{ report(code:$c){ events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000){ data } } } }`,
-      { c: code, f: fights.map(f => f.id) }, site)).reportData.report.events.data;
+      { c: code, f: bossFights.map(x => x.f.id) }, site)).reportData.report.events.data;
     const span = new Map();
     for (const e of ci) {
-      const f = fights.find(x => x.id === e.fight), p = P(e.sourceID); if (!f || !p) continue;
-      (e.gear || []).forEach((g, slot) => {
-        if (!g?.temporaryEnchant) return;
-        const id = 'we:' + g.temporaryEnchant, k = normalizeName(p.name) + '|' + id + '|' + slot, s = span.get(k) || [Infinity, 0];
-        span.set(k, [Math.min(s[0], f.startTime), Math.max(s[1], f.endTime)]);
-        names[id] = TEMP_ENCHANTS[g.temporaryEnchant] || `Weapon enhancement ${g.temporaryEnchant}`;
+      const x = bossFights.find(y => y.f.id === e.fight), p = x && P(x.g, e.sourceID); if (!p) continue;
+      (e.gear || []).forEach((gear, slot) => {
+        if (!gear?.temporaryEnchant) return;
+        const id = 'we:' + gear.temporaryEnchant, k = segs.indexOf(x.g) + '|' + normalizeName(p.name) + '|' + id + '|' + slot, s = span.get(k) || [Infinity, 0];
+        span.set(k, [Math.min(s[0], x.f.startTime), Math.max(s[1], x.f.endTime)]);
+        x.g.names[id] = TEMP_ENCHANTS[gear.temporaryEnchant] || `Weapon enhancement ${gear.temporaryEnchant}`;
       });
     }
-    for (const [k, [a, b]] of span) { const [pk, id] = k.split('|'); players[pk].u[id] = (players[pk].u[id] || 0) + Math.max(1, Math.ceil((b - a) / 1800e3)); }
+    for (const [k, [a, b]] of span) { const [si, pk, id] = k.split('|'); const p = segs[+si].players[pk]; p.u[id] = (p.u[id] || 0) + Math.max(1, Math.ceil((b - a) / 1800e3)); }
   }
 
-  const zone = meta.zone?.name || '';
-  const n = inBoss.size || meta.masterData.actors.length;
-  const size = ZONE_SIZE[zone] || (n <= 12 ? 10 : n <= 25 ? 20 : 40);
-  return { code, site, title: meta.title, zone, size, date: raidDate(meta.startTime), start: meta.startTime,
-    kills: fights.filter(f => f.kill).length, pulls: fights.length, players, names, items: {}, prices: {} };
+  const keys = new Set();
+  const raids = segs.map(g => {
+    const boss = g.fights.filter(f => f.encounterID), inBoss = new Set(boss.flatMap(f => f.friendlyPlayers));
+    const n = inBoss.size || g.ids.size;
+    let key = segs.length > 1 ? `${code}-${g.zk}` : code; while (keys.has(key)) key += '+'; keys.add(key);
+    return { key, code, site, title: meta.title + (segs.length > 1 ? ` · ${g.zone}` : ''), zone: g.zone, size: ZONE_SIZE[g.zone] || (n <= 12 ? 10 : n <= 25 ? 20 : 40),
+      date: raidDate(meta.startTime + g.fights[0].startTime), start: meta.startTime + g.fights[0].startTime,
+      kills: boss.filter(f => f.kill).length, pulls: boss.length, players: g.players, names: g.names, items: {}, prices: {},
+      span: [g.fights[0].startTime, g.fights[g.fights.length - 1].endTime] };
+  });
+  return { raids, skipped, split: zoned };
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -346,36 +395,50 @@ function useChip(x) {
 // ═════════════════════════════════════════════════════════════════════════════
 // Analyze
 // ═════════════════════════════════════════════════════════════════════════════
+let results = [], skippedZones = [];
 async function analyze() {
   const ref = parseLink($('link').value);
   if (!ref) return setMsg('Paste a Warcraft Logs report link (…warcraftlogs.com/reports/…)', 'err');
   $('go').disabled = true;
   const progress = t => setMsg(t, 'busy');
   try {
-    const saved = store.raids.find(r => r.code === ref.code);
-    const raid = await readReport(ref, progress);
-    if (saved) { raid.items = { ...saved.items }; raid.prices = { ...saved.prices }; raid.size = saved.size; }  // keep frozen prices
-    await priceRaid(raid, progress);
-    current = raid; history.replaceState(null, '', '#log=' + ref.code);
+    const { raids, skipped } = await readReport(ref, progress);
+    for (const raid of raids) {
+      const saved = store.raids.find(r => r.key === raid.key);
+      if (saved) { raid.items = { ...saved.items }; raid.prices = { ...saved.prices }; raid.size = saved.size; }  // keep frozen prices
+      await priceRaid(raid, progress);
+    }
+    results = raids; skippedZones = skipped; current = raids[0];
+    history.replaceState(null, '', '#log=' + ref.code);
     setMsg(''); renderAnalyze();
   } catch (e) { setMsg(esc(e.message), 'err'); }
   $('go') && ($('go').disabled = false);
 }
-async function saveCurrent() {
-  if (!current || !writeToken) return;
-  const raid = { ...current, savedAt: new Date().toISOString() };
-  store.raids = store.raids.filter(r => r.code !== raid.code).concat(raid).sort((a, b) => a.start - b.start);
+// Saving a split log replaces an older save of the same log as one raid
+function staleWhole(raid) { return raid.key !== raid.code ? store.raids.find(r => r.key === raid.code) : null; }
+async function saveRaids(list) {
+  if (!writeToken || !list.length) return;
+  const old = staleWhole(list[0]);
+  if (old && !confirm(`This log was saved before as one raid (“${old.title}”). Replace it with the separate raid${list.length > 1 ? 's' : ''}?`)) return;
+  for (const raid of list) {
+    const r = { ...raid, savedAt: new Date().toISOString() };
+    store.raids = store.raids.filter(x => x.key !== r.key && !(old && x.key === old.key)).concat(r);
+  }
+  store.raids.sort((a, b) => a.start - b.start);
   setMsg('Saving…', 'busy');
-  try { await saveStore(); setMsg('Saved ✓ — it now counts toward attendance and history.', 'ok'); renderAnalyze(true); }
+  try { await saveStore(); setMsg(`Saved ✓ — ${list.length > 1 ? `${list.length} raids now count` : 'it now counts'} toward attendance and history.`, 'ok'); renderAnalyze(true); }
   catch (e) { setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
 }
-async function deleteRaid(code) {
-  const r = store.raids.find(x => x.code === code);
+const saveCurrent = () => saveRaids([current]);
+const saveAll = () => saveRaids(results);
+async function deleteRaid(key) {
+  const r = store.raids.find(x => x.key === key);
   if (!r || !confirm(`Remove “${r.title}” (${fmtDate(r.date)}) from the saved raids?`)) return;
-  store.raids = store.raids.filter(x => x.code !== code);
+  store.raids = store.raids.filter(x => x.key !== key);
   try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); }
   render();
 }
+function pickResult(i) { current = results[i]; renderAnalyze(); }
 function setCurrentSize(v) { if (current) { current.size = +v; renderAnalyze(); } }
 
 function renderAnalyze(keepMsg) {
@@ -384,17 +447,24 @@ function renderAnalyze(keepMsg) {
     <div class="row"><input id="link" class="grow" placeholder="Paste a Warcraft Logs link, e.g. https://forever.warcraftlogs.com/reports/…" value="${current ? esc(`https://${current.site}.warcraftlogs.com/reports/${current.code}`) : ''}" onkeydown="if(event.key==='Enter')analyze()">
       <button id="go" class="btn" onclick="analyze()">Submit</button></div>${msg}</div>`;
   if (current) {
-    const r = current, saved = store.raids.find(x => x.code === r.code);
+    const r = current, saved = store.raids.find(x => x.key === r.key);
     const rows = Object.values(r.players).map(p => ({ p, s: spend(r, p) })).sort((a, b) => b.s.copper - a.s.copper || a.p.name.localeCompare(b.p.name));
     const total = rows.reduce((a, x) => a + x.s.copper, 0);
     const agg = {};
     for (const { p } of rows) for (const x of spend(r, p).list) { const a = (agg[x.key] ||= { ...x, n: 0, copper: 0, users: 0 }); a.n += x.n; a.copper += x.copper; a.users++; }
     const top = Object.values(agg).sort((a, b) => b.copper - a.copper || b.n - a.n);
     const unpriced = top.filter(x => !x.each).length;
+    const multi = results.length > 1 && results.includes(r);
+    if (multi || skippedZones.length) html += `<div class="card split">
+      ${multi ? `<div><b>This log has ${results.length} raids.</b> <span class="dim">Each is counted and saved on its own.</span></div>
+        <div class="row" style="margin-top:8px;">${results.map((x, i) => `<button class="chip ${x === r ? 'on' : ''}" onclick="pickResult(${i})">${esc(x.zone)} ${x.size}m · ${x.kills} kill${x.kills === 1 ? '' : 's'}${store.raids.some(y => y.key === x.key) ? ' ✓' : ''}</button>`).join('')}
+        ${writeToken ? `<button class="btn small" onclick="saveAll()">Save all ${results.length}</button>` : ''}</div>` : ''}
+      ${skippedZones.length ? `<div class="dim small" style="margin-top:${multi ? 8 : 0}px;">Left out (not a raid): ${skippedZones.map(z => `${esc(z.zone)} (${z.fights} fight${z.fights === 1 ? '' : 's'}, ${z.minutes} min)`).join(', ')}.</div>` : ''}
+    </div>`;
     html += `<div class="card">
       <div class="row" style="justify-content:space-between;">
         <div><div style="font-family:Cinzel,serif;font-size:20px;color:var(--gold-light);">${esc(r.title)}</div>
-          <div class="dim">${fmtDate(r.date)} · ${esc(r.zone)} · ${r.kills}/${r.pulls} boss kills · <a class="link" href="https://${r.site}.warcraftlogs.com/reports/${r.code}" target="_blank" rel="noopener">log ↗</a></div></div>
+          <div class="dim">${fmtDate(r.date)} · ${esc(r.zone)} · ${r.kills}/${r.pulls} boss kills${r.span ? ` · ${Math.round((r.span[1] - r.span[0]) / 60e3)} min` : ''} · <a class="link" href="https://${r.site}.warcraftlogs.com/reports/${r.code}" target="_blank" rel="noopener">log ↗</a></div></div>
         <div class="row">
           <label class="small dim">Raid size <select onchange="setCurrentSize(this.value)" ${saved && !writeToken ? 'disabled' : ''}>${[10, 20, 40].map(s => `<option ${r.size === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
           ${writeToken ? `<button class="btn" onclick="saveCurrent()">${saved ? 'Update saved raid' : 'Save raid'}</button>` : saved ? '<span class="tag">saved</span>' : '<span class="dim small">Enter the write token to save</span>'}
@@ -462,13 +532,13 @@ function renderRaids() {
   const raids = filteredRaids().slice().reverse();
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Kills</th><th class="num">Gold</th><th></th></tr></thead><tbody>
     ${raids.map(r => { const g = Object.values(r.players).reduce((a, p) => a + spend(r, p).copper, 0);
-      return `<tr class="click" onclick="openSaved('${r.code}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
+      return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
         <td class="num">${Object.keys(r.players).length}</td><td class="num dim">${r.kills}/${r.pulls}</td><td class="num gold">${fmtGold(g, true)}</td>
-        <td class="num">${writeToken ? `<button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.code}')">Remove</button>` : ''}</td></tr>`; }).join('')
+        <td class="num">${writeToken ? `<button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
       || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div></div>`;
 }
-function openSaved(code) { current = JSON.parse(JSON.stringify(store.raids.find(r => r.code === code))); history.replaceState(null, '', '#log=' + code); view = 'analyze'; render(); }
+function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; history.replaceState(null, '', '#log=' + r.code); view = 'analyze'; render(); }
 
 function renderMembers() {
   const stats = memberStats();
@@ -478,11 +548,11 @@ function renderMembers() {
   const raids = filteredRaids();
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
       ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
-    ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.code));
+    ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
       return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td>
-        <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.code) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
+        <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
         <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>`;
 }
@@ -506,18 +576,18 @@ function renderMember() {
       <h2>Gold per raid vs guild average</h2><div class="chart-box"><canvas id="cMember"></canvas></div>
     </div>
     <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
-      ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.code === r.code);
-        return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.code}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td>
+      ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.key === r.key);
+        return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.key}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td>
           <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
-  const pts = raids.map((r, i) => { const x = e.raids.find(y => y.r.code === r.code); return i < e.first ? null : x ? x.s.copper / 10000 : 0; });
+  const pts = raids.map((r, i) => { const x = e.raids.find(y => y.r.key === r.key); return i < e.first ? null : x ? x.s.copper / 10000 : 0; });
   drawChart('cMember', {
     type: 'bar',
     data: { labels: raids.map(r => fmtShort(r.date) + (r.size ? ' · ' + r.size + 'm' : '')), datasets: [
-      { label: e.name, data: pts.map(v => v ?? null), backgroundColor: raids.map((r, i) => e.raids.some(y => y.r.code === r.code) ? (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc' : 'rgba(208,85,58,0.35)'), order: 2 },
+      { label: e.name, data: pts.map(v => v ?? null), backgroundColor: raids.map((r, i) => e.raids.some(y => y.r.key === r.key) ? (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc' : 'rgba(208,85,58,0.35)'), order: 2 },
       { label: 'Guild average', type: 'line', data: guildAvg.map(v => v == null ? null : v / 10000), borderColor: '#8a8f96', borderDash: [5, 4], pointRadius: 0, tension: 0.25, order: 1 }] },
-    options: chartOpts({ y: 'gold' }, (ctx) => ctx.dataset.type === 'line' ? `Guild average: ${ctx.parsed.y.toFixed(1)}g` : e.raids.some(y => y.r.code === raids[ctx.dataIndex].code) ? `${e.name}: ${ctx.parsed.y.toFixed(1)}g` : 'Absent'),
+    options: chartOpts({ y: 'gold' }, (ctx) => ctx.dataset.type === 'line' ? `Guild average: ${ctx.parsed.y.toFixed(1)}g` : e.raids.some(y => y.r.key === raids[ctx.dataIndex].key) ? `${e.name}: ${ctx.parsed.y.toFixed(1)}g` : 'Absent'),
   });
 }
 
@@ -546,7 +616,7 @@ function renderCompare() {
       label: e.name, borderColor: CLASS_COLORS[e.cls] || '#c9a84c', backgroundColor: CLASS_COLORS[e.cls] || '#c9a84c', spanGaps: cmp.trend === 'att', tension: 0.25, pointRadius: 3,
       data: raids.map((r, i) => {
         if (i < e.first) return null;
-        const x = e.raids.find(y => y.r.code === r.code);
+        const x = e.raids.find(y => y.r.key === r.key);
         if (cmp.trend === 'att') { const n = e.raids.filter(y => y.i <= i).length; return 100 * n / (i - e.first + 1); }
         if (!x) return null;
         return cmp.trend === 'gold' ? x.s.copper / 10000 : x.s.count;
@@ -612,8 +682,8 @@ async function setToken(t) {
   view = h.startsWith('log=') ? 'analyze' : ['raids', 'members', 'compare'].includes(h) ? h : 'analyze';
   render();
   try { await loadStore(); } catch (e) { setMsg(esc(e.message), 'err'); }
-  if (h.startsWith('log=')) { const code = h.slice(4), saved = store.raids.find(r => r.code === code);
-    if (saved) current = JSON.parse(JSON.stringify(saved)); else { render(); $('link').value = code; return analyze(); } }
+  if (h.startsWith('log=')) { const code = h.slice(4), saved = store.raids.filter(r => r.code === code);
+    if (saved.length) { results = saved.map(r => JSON.parse(JSON.stringify(r))); current = results[0]; } else { render(); $('link').value = code; return analyze(); } }
   render();
 })();
 </script>
