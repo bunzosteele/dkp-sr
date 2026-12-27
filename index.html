@@ -448,7 +448,8 @@ function renderAnalyze(keepMsg) {
       <button id="go" class="btn" onclick="analyze()">Submit</button></div>${msg}</div>`;
   if (current) {
     const r = current, saved = store.raids.find(x => x.key === r.key);
-    const rows = Object.values(r.players).map(p => ({ p, s: spend(r, p) })).sort((a, b) => b.s.copper - a.s.copper || a.p.name.localeCompare(b.p.name));
+    const unknown = Object.values(r.players).filter(p => !knownClass(p.cls));
+    const rows = Object.values(r.players).filter(p => showUnknown || knownClass(p.cls)).map(p => ({ p, s: spend(r, p) })).sort((a, b) => b.s.copper - a.s.copper || a.p.name.localeCompare(b.p.name));
     const total = rows.reduce((a, x) => a + x.s.copper, 0);
     const agg = {};
     for (const { p } of rows) for (const x of spend(r, p).list) { const a = (agg[x.key] ||= { ...x, n: 0, copper: 0, users: 0 }); a.n += x.n; a.copper += x.copper; a.users++; }
@@ -470,6 +471,7 @@ function renderAnalyze(keepMsg) {
           ${writeToken ? `<button class="btn" onclick="saveCurrent()">${saved ? 'Update saved raid' : 'Save raid'}</button>` : saved ? '<span class="tag">saved</span>' : '<span class="dim small">Enter the write token to save</span>'}
         </div>
       </div>
+      ${unknown.length ? `<div class="dim small" style="margin:4px 0 8px;">${showUnknown ? 'Showing' : 'Hiding'} ${unknown.length} player${unknown.length === 1 ? '' : 's'} with an unknown class (usually bad log data${unknown.length <= 6 ? ': ' + unknown.map(p => esc(p.name)).join(', ') : ''}). <a class="link" onclick="showUnknown=!showUnknown;renderAnalyze()">${showUnknown ? 'Hide' : 'Show'}</a></div>` : ''}
       <div class="tiles">
         <div class="tile"><label>Raiders present</label><div class="v">${rows.length}</div></div>
         <div class="tile"><label>Consumables used</label><div class="v">${rows.reduce((a, x) => a + x.s.count, 0)}</div></div>
@@ -510,16 +512,22 @@ function setSize(s) { sizeFilter = s; localStorage.setItem('sizeFilter', s); ren
 // Pugs and one-off fill-ins stay out of the history: a member is listed once they've been in
 // 2+ different saved logs, or an officer turned them on (store.included). The Analyze page
 // always shows everyone.
+// Players Warcraft Logs couldn't give a class are almost always garbage data (pets, mind-
+// controlled NPCs, broken actors): hidden everywhere unless an officer adds them.
+const knownClass = c => !!CLASS_COLORS[c];
 function logCounts() {
   const m = new Map();
   for (const r of store.raids) for (const k of Object.keys(r.players)) (m.get(k) || m.set(k, new Set()).get(k)).add(r.code);
   return m;
 }
+function classOf() { const m = new Map(); for (const r of store.raids) for (const [k, p] of Object.entries(r.players)) if (knownClass(p.cls) || !m.has(k)) m.set(k, p.cls); return m; }
 function listedSet() {
-  const c = logCounts(), out = new Set(store.included);
-  for (const [k, logs] of c) if (logs.size >= 2) out.add(k);
+  const c = logCounts(), cls = classOf(), out = new Set(store.included);
+  for (const [k, logs] of c) if (logs.size >= 2 && knownClass(cls.get(k))) out.add(k);
   return out;
 }
+function hiddenReason(k) { return knownClass(classOf().get(k)) ? 'one log' : 'unknown class'; }
+let showUnknown = false;
 async function toggleInclude(k) {
   if (!writeToken) return;
   store.included = store.included.includes(k) ? store.included.filter(x => x !== k) : [...store.included, k];
@@ -570,17 +578,17 @@ function renderMembers() {
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
       ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
     ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
-      const manual = store.included.includes(e.key) && (counts.get(e.key)?.size || 0) < 2;
+      const manual = store.included.includes(e.key) && !((counts.get(e.key)?.size || 0) >= 2 && knownClass(e.cls));
       return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}${manual ? ` · added by hand${writeToken ? ` <a class="link" onclick="event.stopPropagation();toggleInclude('${e.key}')" title="Hide again until they're in a 2nd log">✕</a>` : ''}` : ''}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td>
         <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
         <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>
-  ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Seen in only one log (${hidden.length}) — hidden from Members, Compare and guild averages</summary>
-    <div class="note" style="margin-bottom:6px;">They're listed automatically once they show up in a second log.${writeToken ? ' Officers can add someone now.' : ''}</div>
+  ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Hidden raiders (${hidden.length}) — not in Members, Compare or guild averages</summary>
+    <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
     <div class="scroll"><table><tbody>${hidden.map(e => `<tr><td>${nameHtml(e.name, e.cls)} <span class="dim small">${esc(e.cls || '')}</span></td>
-      <td class="dim small">${e.raids.map(x => `${fmtShort(x.r.date)} ${esc(x.r.zone)}`).join(', ')}</td>
+      <td><span class="tag">${hiddenReason(e.key)}</span></td><td class="dim small">${e.raids.map(x => `${fmtShort(x.r.date)} ${esc(x.r.zone)}`).join(', ')}</td>
       <td class="num">${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}`;
 }
 function openMember(k) { memberKey = k; view = 'member'; render(); }
@@ -594,7 +602,7 @@ function renderMember() {
   $('main').innerHTML = `${sizeFilterHtml()}
     <div class="card"><a class="link" onclick="go('members')">← Members</a>
       <div style="font-family:Cinzel,serif;font-size:24px;margin-top:6px;">${nameHtml(e.name, e.cls)} <span class="dim" style="font-size:15px;">${esc(e.cls || '')}</span>
-        ${!listed.has(e.key) ? `<span class="tag">hidden — one log</span> ${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}` : ''}</div>
+        ${!listed.has(e.key) ? `<span class="tag">hidden — ${hiddenReason(e.key)}</span> ${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}` : ''}</div>
       <div class="tiles">
         <div class="tile"><label>Attendance</label><div class="v">${Math.round(e.att)}%</div><div class="dim small">${e.attended} of ${e.possible} raids</div></div>
         <div class="tile"><label>Avg gold / raid</label><div class="v">${fmtGold(e.gold, true)}</div><div class="dim small">guild ${fmtGold(avg(memberStats(raids).map(x => x.gold).filter(v => v != null)), true)}</div></div>
