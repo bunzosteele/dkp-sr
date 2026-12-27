@@ -477,7 +477,7 @@ function renderAnalyze(keepMsg) {
     html += `<div class="card">
       <div class="row" style="justify-content:space-between;">
         <div><div style="font-family:Cinzel,serif;font-size:20px;color:var(--gold-light);">${esc(r.title)}</div>
-          <div class="dim">${fmtDate(r.date)} · ${esc(r.zone)} · ${r.kills}/${r.pulls} boss kills${r.span ? ` · ${Math.round((r.span[1] - r.span[0]) / 60e3)} min` : ''} · <a class="link" href="https://${r.site}.warcraftlogs.com/reports/${r.code}" target="_blank" rel="noopener">log ↗</a></div></div>
+          <div class="dim">${fmtDate(r.date)} · ${esc(r.zone)} · ${r.kills} boss${r.kills === 1 ? '' : 'es'} killed${r.span ? ` · ${Math.round((r.span[1] - r.span[0]) / 60e3)} min` : ''} · <a class="link" href="https://${r.site}.warcraftlogs.com/reports/${r.code}" target="_blank" rel="noopener">log ↗</a></div></div>
         <div class="row">
           <label class="small dim">Raid size <select onchange="setCurrentSize(this.value)" ${saved && !writeToken ? 'disabled' : ''}>${[10, 20, 40].map(s => `<option ${r.size === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
           ${writeToken ? `<button class="btn" onclick="saveCurrent()">${saved ? 'Update saved raid' : 'Save raid'}</button>` : saved ? '<span class="tag">saved</span>' : '<span class="dim small">Enter the write token to save</span>'}
@@ -493,8 +493,8 @@ function renderAnalyze(keepMsg) {
         <div class="tile"><label>Est. gold spent</label><div class="v">${fmtGold(total, true)}</div></div>
         <div class="tile"><label>Avg per raider</label><div class="v">${fmtGold(rows.length ? total / rows.length : null, true)}</div></div>
       </div>
-      <div class="scroll"><table><thead><tr><th>Raider</th><th class="num">Boss fights</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
-        ${rows.map(({ p, s }) => `<tr><td>${nameHtml(p.name, p.cls)}<div class="dim small">${esc(p.cls || '')}</div></td><td class="num dim">${p.fights}</td>
+      <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
+        ${rows.map(({ p, s }) => `<tr><td>${nameHtml(p.name, p.cls)}<div class="dim small">${esc(p.cls || '')}</div></td>
           <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>`).join('')}
       </tbody></table></div>
       <h2>Raid totals by consumable</h2>
@@ -577,10 +577,10 @@ function setSort(col) { sortState = { col, dir: sortState.col === col ? -sortSta
 
 function renderRaids() {
   const raids = filteredRaids().slice().reverse();
-  $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Kills</th><th class="num">Gold</th><th></th></tr></thead><tbody>
+  $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Gold</th><th></th></tr></thead><tbody>
     ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
-        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}/${r.pulls}</td><td class="num gold">${fmtGold(g, true)}</td>
+        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num gold">${fmtGold(g, true)}</td>
         <td class="num">${writeToken ? `<button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
       || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div></div>`;
