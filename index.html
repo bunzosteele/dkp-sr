@@ -228,12 +228,12 @@ async function readReport({ code, site }, progress) {
   const zoneName = f => zoned && f.gameZone ? f.gameZone.name : (meta.zone?.name || '');
   const zinfo = new Map();
   for (const f of all) {
-    const z = zinfo.get(zoneKey(f)) || { name: zoneName(f), fights: 0, bosses: 0, players: new Set(), ms: 0 };
-    z.fights++; z.ms += f.endTime - f.startTime; if (f.encounterID) z.bosses++;
+    const z = zinfo.get(zoneKey(f)) || { name: zoneName(f), fights: 0, bosses: 0, players: new Set(), ms: 0, maxBoss: 0 };
+    z.fights++; z.ms += f.endTime - f.startTime; if (f.encounterID) { z.bosses++; z.maxBoss = Math.max(z.maxBoss, f.friendlyPlayers.length); }
     for (const id of f.friendlyPlayers) z.players.add(id);
     zinfo.set(zoneKey(f), z);
   }
-  const isRaid = k => { const z = zinfo.get(k); return z.bosses > 0 && (!!ZONE_SIZE[z.name] || z.players.size > 5); };
+  const isRaid = k => { const z = zinfo.get(k); return z.bosses > 0 && (!!ZONE_SIZE[z.name] || z.maxBoss > 5); };
   const segs = [];
   for (const f of all) {
     if (!isRaid(zoneKey(f))) continue;
@@ -449,7 +449,8 @@ function renderAnalyze(keepMsg) {
   if (current) {
     const r = current, saved = store.raids.find(x => x.key === r.key);
     const unknown = Object.values(r.players).filter(p => !knownClass(p.cls));
-    const rows = Object.values(r.players).filter(p => showUnknown || knownClass(p.cls)).map(p => ({ p, s: spend(r, p) })).sort((a, b) => b.s.copper - a.s.copper || a.p.name.localeCompare(b.p.name));
+    const noBoss = Object.values(r.players).filter(p => knownClass(p.cls) && !present(p));
+    const rows = Object.values(r.players).filter(p => showUnknown || (knownClass(p.cls) && present(p))).map(p => ({ p, s: spend(r, p) })).sort((a, b) => b.s.copper - a.s.copper || a.p.name.localeCompare(b.p.name));
     const total = rows.reduce((a, x) => a + x.s.copper, 0);
     const agg = {};
     for (const { p } of rows) for (const x of spend(r, p).list) { const a = (agg[x.key] ||= { ...x, n: 0, copper: 0, users: 0 }); a.n += x.n; a.copper += x.copper; a.users++; }
@@ -471,7 +472,10 @@ function renderAnalyze(keepMsg) {
           ${writeToken ? `<button class="btn" onclick="saveCurrent()">${saved ? 'Update saved raid' : 'Save raid'}</button>` : saved ? '<span class="tag">saved</span>' : '<span class="dim small">Enter the write token to save</span>'}
         </div>
       </div>
-      ${unknown.length ? `<div class="dim small" style="margin:4px 0 8px;">${showUnknown ? 'Showing' : 'Hiding'} ${unknown.length} player${unknown.length === 1 ? '' : 's'} with an unknown class (usually bad log data${unknown.length <= 6 ? ': ' + unknown.map(p => esc(p.name)).join(', ') : ''}). <a class="link" onclick="showUnknown=!showUnknown;renderAnalyze()">${showUnknown ? 'Hide' : 'Show'}</a></div>` : ''}
+      ${unknown.length || noBoss.length ? `<div class="dim small" style="margin:4px 0 8px;">${showUnknown ? 'Showing' : 'Not counted'}: ${[
+        noBoss.length ? `${noBoss.length} in the log but in no boss fight${noBoss.length <= 6 ? ' (' + noBoss.map(p => esc(p.name)).join(', ') + ')' : ''}` : '',
+        unknown.length ? `${unknown.length} with an unknown class, usually bad log data${unknown.length <= 6 ? ' (' + unknown.map(p => esc(p.name)).join(', ') + ')' : ''}` : ''].filter(Boolean).join(' · ')}.
+        <a class="link" onclick="showUnknown=!showUnknown;renderAnalyze()">${showUnknown ? 'Hide them' : 'Show them'}</a></div>` : ''}
       <div class="tiles">
         <div class="tile"><label>Raiders present</label><div class="v">${rows.length}</div></div>
         <div class="tile"><label>Consumables used</label><div class="v">${rows.reduce((a, x) => a + x.s.count, 0)}</div></div>
@@ -515,9 +519,13 @@ function setSize(s) { sizeFilter = s; localStorage.setItem('sizeFilter', s); ren
 // Players Warcraft Logs couldn't give a class are almost always garbage data (pets, mind-
 // controlled NPCs, broken actors): hidden everywhere unless an officer adds them.
 const knownClass = c => !!CLASS_COLORS[c];
+// Present in a raid = in at least one of its boss fights. Trash-only or wrong-part-of-the-log
+// appearances don't count as attendance and don't drag consumable averages down.
+const present = p => (p.fights || 0) > 0;
+const presentPlayers = r => Object.entries(r.players).filter(([, p]) => present(p));
 function logCounts() {
   const m = new Map();
-  for (const r of store.raids) for (const k of Object.keys(r.players)) (m.get(k) || m.set(k, new Set()).get(k)).add(r.code);
+  for (const r of store.raids) for (const [k] of presentPlayers(r)) (m.get(k) || m.set(k, new Set()).get(k)).add(r.code);
   return m;
 }
 function classOf() { const m = new Map(); for (const r of store.raids) for (const [k, p] of Object.entries(r.players)) if (knownClass(p.cls) || !m.has(k)) m.set(k, p.cls); return m; }
@@ -537,7 +545,7 @@ async function toggleInclude(k) {
 function memberStats(raids = filteredRaids(), { all = false } = {}) {
   const m = new Map(), listed = all ? null : listedSet();
   raids.forEach((r, i) => {
-    for (const [k, p] of Object.entries(r.players)) {
+    for (const [k, p] of presentPlayers(r)) {
       if (listed && !listed.has(k)) continue;
       const s = spend(r, p);
       const e = m.get(k) || { key: k, name: p.name, cls: p.cls, first: i, raids: [] };
@@ -559,9 +567,9 @@ function setSort(col) { sortState = { col, dir: sortState.col === col ? -sortSta
 function renderRaids() {
   const raids = filteredRaids().slice().reverse();
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Kills</th><th class="num">Gold</th><th></th></tr></thead><tbody>
-    ${raids.map(r => { const g = Object.values(r.players).reduce((a, p) => a + spend(r, p).copper, 0);
+    ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
-        <td class="num">${Object.keys(r.players).length}</td><td class="num dim">${r.kills}/${r.pulls}</td><td class="num gold">${fmtGold(g, true)}</td>
+        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}/${r.pulls}</td><td class="num gold">${fmtGold(g, true)}</td>
         <td class="num">${writeToken ? `<button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
       || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div></div>`;
@@ -596,7 +604,7 @@ function openMember(k) { memberKey = k; view = 'member'; render(); }
 function renderMember() {
   const raids = filteredRaids(), e = memberStats(raids, { all: true }).find(x => x.key === memberKey), listed = listedSet();
   if (!e) { $('main').innerHTML = `${sizeFilterHtml()}<div class="card dim">No saved raids for this member with this filter. <a class="link" onclick="go('members')">← Members</a></div>`; return; }
-  const guildAvg = raids.map(r => avg(Object.entries(r.players).filter(([k]) => listed.has(k)).map(([, p]) => spend(r, p).copper)));
+  const guildAvg = raids.map(r => avg(presentPlayers(r).filter(([k]) => listed.has(k)).map(([, p]) => spend(r, p).copper)));
   const totals = {};
   for (const x of e.raids) for (const u of x.s.list) { const t = (totals[u.key] ||= { ...u, n: 0, copper: 0 }); t.n += u.n; t.copper += u.copper; }
   $('main').innerHTML = `${sizeFilterHtml()}
