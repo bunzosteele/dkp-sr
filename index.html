@@ -701,7 +701,7 @@ function flagHtml(x) {
   if (!x) return '';
   if (x.ok) return '<span class="flag ok" title="Met expectations on every boss">✓ expectations</span>';
   const why = x.failed.map(c => `${c.boss} (${c.prog ? 'progression' : 'farm'}): no ${c.miss.join(', ')}`).join('\n');
-  return x.dismissed ? `<span class="flag off" title="${esc(why)}">dismissed</span>` : `<span class="flag no" title="${esc(why)}">⚠ expectations</span>`;
+  return x.dismissed ? `<span class="flag ok" title="${esc('Flag dismissed by an officer. Missed:\n' + why)}">✓ expectations*</span>` : `<span class="flag no" title="${esc(why)}">⚠ expectations</span>`;
 }
 async function toggleDismiss(key, pk) {
   if (!writeToken) return;
