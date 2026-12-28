@@ -65,6 +65,9 @@
   a.link { color: var(--gold-light); cursor: pointer; text-decoration: none; } a.link:hover { text-decoration: underline; }
   footer { margin-top: 36px; border-top: 1px solid var(--border); padding-top: 14px; font-size: 14px; color: var(--dim); }
   .credit { color: var(--dim); }
+  .flag { font-family: 'Cinzel', serif; font-size: 11px; letter-spacing: 0.06em; border-radius: 3px; padding: 1px 6px; margin-left: 6px; white-space: nowrap; border: 1px solid; }
+  .flag.no { color: var(--orange); border-color: rgba(224,160,48,0.55); } .flag.ok { color: var(--green); border-color: rgba(76,170,110,0.45); } .flag.off { color: var(--dim); border-color: var(--border); }
+  .exp-list td { padding: 3px 8px; font-size: 14px; }
   .note { font-size: 14px; color: var(--dim); margin-top: 8px; }
   @media (max-width: 640px) { h1 { font-size: 26px; } body { font-size: 16px; } .chart-box { height: 240px; } }
 </style>
@@ -193,6 +196,12 @@ const KNOWN_BUFFS = { 17626: 'Flask of the Titans', 17627: 'Flask of Distilled W
   3169: 'Limited Invulnerability Potion', 11359: 'Restorative Potion', 17540: 'Greater Stoneshield Potion', 17543: 'Greater Fire Protection Potion',
   17548: 'Greater Shadow Protection Potion', 17549: 'Greater Arcane Protection Potion', 17544: 'Greater Frost Protection Potion', 17546: 'Greater Nature Protection Potion',
   7233: 'Fire Protection Potion', 25661: "Dirge's Kickin' Chimaerok Chops", 24799: 'Smoked Desert Dumplings', 18192: 'Grilled Squid', 22730: 'Runn Tum Tuber Surprise' };
+// ── Consumable types, for raid expectations ──
+const FLASK_IDS = [17626, 17627, 17628, 17629], FOOD_IDS = [25661, 24799, 18192, 22730];
+const isFlaskBuff = (id, n) => FLASK_IDS.includes(id) || /^flask|distilled wisdom|supreme power|chromatic resistance/i.test(n || '');
+const isElixirBuff = (id, n) => !isFlaskBuff(id, n) && (/elixir|mageblood/i.test(n || '') || /^(greater |lesser |major |mighty )?(strength|agility|intellect|firepower|frost power|shadow power|armor|defense|fortitude|spirit)$/i.test(n || ''));
+const isFoodBuff = (id, n) => FOOD_IDS.includes(id) || /^well fed$|sunfruit/i.test(n || '');
+const isPotionName = n => /potion|\brune\b|restore mana/i.test(n || '');
 // How long one lasts, in minutes (Classic values; 0 = unknown, then only fades are used).
 function buffMinutes(id, name) {
   const n = String(name || '');
@@ -278,6 +287,12 @@ async function readReport({ code, site }, progress) {
     return isCon.get(id);
   };
   const lo = segs[0].from, hi = segs[segs.length - 1].to;
+  // For expectations: who used a potion or rune during each boss fight (from 10 s before the pull)
+  const allBoss = segs.flatMap(g => g.fights.filter(f => f.encounterID));
+  const bossAt = ts => allBoss.find(f => ts >= f.startTime - 10e3 && ts <= f.endTime);
+  const potName = id => KNOWN_BUFFS[id] || KNOWN_CASTS[id] || abil.get(id) || '';
+  const pots = new Map();
+  const notePot = (ts, actor, id) => { if (!isPotionName(potName(id))) return; const f = bossAt(ts); if (f) (pots.get(f.id) || pots.set(f.id, new Set()).get(f.id)).add(actor); };
   let t = lo;
   for (let page = 0; t != null && page < 60; page++) {
     const ev = (await wcl(`query($c:String!,$s:Float,$e:Float){ reportData{ report(code:$c){
@@ -293,6 +308,7 @@ async function readReport({ code, site }, progress) {
       d[e.type === 'applybuff' ? 'apply' : e.type === 'refreshbuff' ? 'refresh' : 'remove']++;
       (g.obs.get(k) || g.obs.set(k, []).get(k)).push({ t: e.timestamp, kind: e.type });
       g.seen.add(k);
+      if (e.type !== 'removebuff') notePot(e.timestamp, e.targetID, e.abilityGameID);
     }
     t = ev.nextPageTimestamp;
   }
@@ -301,15 +317,22 @@ async function readReport({ code, site }, progress) {
   // before logging started and lasted the whole log (a pre-pop) — it counts once.
   // Weapon oils & stones: ≈ one per 30 minutes each weapon was seen with it (estimate)
   const bossFights = segs.flatMap(g => g.fights.filter(f => f.encounterID).map(f => ({ f, g })));
+  const snaps = new Map();   // 'fightId:actorId' → { f: flask, e: elixirs, d: food, w: weapon, cat }
   if (bossFights.length) {
     const ci = (await wcl(`query($c:String!,$f:[Int]){ reportData{ report(code:$c){ events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000){ data } } } }`,
       { c: code, f: bossFights.map(x => x.f.id) }, site)).reportData.report.events.data;
     const span = new Map();
     for (const e of ci) {
       const x = bossFights.find(y => y.f.id === e.fight), p = x && P(x.g, e.sourceID); if (!p) continue;
+      const fl = { f: 0, e: 0, d: 0, w: (e.gear || []).some(gr => gr?.temporaryEnchant) ? 1 : 0, cat: 0 };
+      snaps.set(e.fight + ':' + e.sourceID, fl);
       for (const au of e.auras || []) {
         const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
         if (au.name && !abil.has(aid)) abil.set(aid, au.name);
+        const an = au.name || abil.get(aid) || KNOWN_BUFFS[aid] || '';
+        if (isFlaskBuff(aid, an)) fl.f = 1; else if (isElixirBuff(aid, an)) fl.e++;
+        if (isFoodBuff(aid, an)) fl.d = 1;
+        if (/^cat form$/i.test(an)) fl.cat = 1;
         if (!consumableBuff(aid)) continue;
         const k = e.sourceID + ':' + aid;
         (x.g.obs.get(k) || x.g.obs.set(k, []).get(k)).push({ t: x.f.startTime, kind: 'snap' }); det(x.g, k).snap++;
@@ -361,6 +384,7 @@ async function readReport({ code, site }, progress) {
         { c: code, s: ct, e: hi, f: `type = "cast" and ability.id in (${castIds.join(',')})` }, site)).reportData.report.events;
       for (const e of ev.data) {
         const g = segAt(e.timestamp), p = g && P(g, e.sourceID); if (!p) continue;
+        notePot(e.timestamp, e.sourceID, e.abilityGameID);
         if (g.uses.has(e.sourceID + ':' + e.abilityGameID)) continue;
         p.u[e.abilityGameID] = (p.u[e.abilityGameID] || 0) + 1; det(g, e.sourceID + ':' + e.abilityGameID).cast++;
         g.names[e.abilityGameID] = KNOWN_CASTS[e.abilityGameID] || abil.get(e.abilityGameID) || `Spell ${e.abilityGameID}`;
@@ -374,9 +398,20 @@ async function readReport({ code, site }, progress) {
     const boss = g.fights.filter(f => f.encounterID), inBoss = new Set(boss.flatMap(f => f.friendlyPlayers));
     const n = inBoss.size || g.ids.size;
     let key = segs.length > 1 ? `${code}-${g.zk}` : code; while (keys.has(key)) key += '+'; keys.add(key);
+    // One checked pull per boss: its kill, else its longest attempt. p = what each raider had at the pull.
+    const byEnc = new Map();
+    for (const f of boss) { const c = byEnc.get(f.encounterID); if (!c || (f.kill && !c.kill) || (!!f.kill === !!c.kill && f.endTime - f.startTime > c.endTime - c.startTime)) byEnc.set(f.encounterID, f); }
+    const bosses = [...byEnc.values()].sort((a, b) => a.startTime - b.startTime).map(f => {
+      const pp = {};
+      for (const id of f.friendlyPlayers) {
+        const sn = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn || !a) continue;
+        pp[normalizeName(baseName(a.name))] = { ...sn, p: pots.get(f.id)?.has(id) ? 1 : 0 };
+      }
+      return { e: f.encounterID, n: f.name, k: f.kill ? 1 : 0, p: pp };
+    });
     return { key, code, site, title: meta.title + (segs.length > 1 ? ` · ${g.zone}` : ''), zone: g.zone, size: ZONE_SIZE[g.zone] || (n <= 12 ? 10 : n <= 25 ? 20 : 40),
       date: raidDate(meta.startTime + g.fights[0].startTime), start: meta.startTime + g.fights[0].startTime,
-      kills: boss.filter(f => f.kill).length, pulls: boss.length, players: g.players, names: g.names, items: {}, prices: {},
+      kills: boss.filter(f => f.kill).length, pulls: boss.length, bosses, players: g.players, names: g.names, items: {}, prices: {},
       span: [g.fights[0].startTime, g.fights[g.fights.length - 1].endTime],
       dbg: { all: g.dbg.all, allBetween: g.dbg.allBetween, con: g.dbg.con, conBetween: g.dbg.conBetween, from: g.from, to: g.to,
         det: Object.fromEntries([...g.dbg.det].map(([k, v]) => { const [id, aid] = k.split(':'); const a = actors.get(+id); return [normalizeName(baseName(a?.name)) + '|' + aid, v]; })) } };
@@ -492,7 +527,7 @@ async function analyze() {
     const { raids, skipped } = await readReport(ref, progress);
     for (const raid of raids) {
       const saved = store.raids.find(r => r.key === raid.key);
-      if (saved) { raid.items = { ...saved.items }; raid.prices = { ...saved.prices }; raid.size = saved.size; }  // keep frozen prices
+      if (saved) { raid.items = { ...saved.items }; raid.prices = { ...saved.prices }; raid.size = saved.size; raid.dismissed = { ...(saved.dismissed || {}) }; }  // keep frozen prices, dismissed flags
       await priceRaid(raid, progress);
     }
     results = raids; skippedZones = skipped; current = raids[0];
@@ -586,9 +621,9 @@ function renderAnalyze(keepMsg) {
         <div class="tile"><label>Avg per raider</label><div class="v">${fmtGold(rows.length ? total / rows.length : null, true)}</div></div>
       </div>
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
-        ${rows.map(({ p, s }) => `<tr${r.dbg ? ` class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap to see how these were counted"` : ''}><td>${nameHtml(p.name, p.cls)}<div class="dim small">${esc(p.cls || '')}</div></td>
+        ${rows.map(({ p, s }) => `<tr class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
           <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>
-          ${r.dbg && openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${dbgHtml(r, p, s)}</td></tr>` : ''}`).join('')}
+          ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${expectationsHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
       </tbody></table></div>
       ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
       <h2>Raid totals by consumable</h2>
@@ -631,6 +666,59 @@ const knownClass = c => !!CLASS_COLORS[c];
 // appearances don't count as attendance and don't drag consumable averages down.
 const present = p => (p.fights || 0) > 0;
 const presentPlayers = r => Object.entries(r.players).filter(([, p]) => present(p));
+// ── Raid expectations ──
+// Checked at each boss's checked pull (its kill, else its longest attempt), from the buff snapshot
+// Warcraft Logs takes at the pull, plus potions/runes used in the fight.
+//   Progression (fewer than 2 kills of that boss in earlier saved raids):
+//     flask (not rogues, warriors or cat druids), 2 elixirs, food, weapon oil/stone, a combat potion
+//   Farm: a flask or 2 elixirs, food, weapon oil/stone
+// A flag can be dismissed by an officer (raid.dismissed[playerKey]).
+function priorKills(raid, enc) {
+  return store.raids.filter(r => r.key !== raid.key && r.start < raid.start && (r.bosses || []).some(b => b.e === enc && b.k)).length;
+}
+function expectations(raid, pk) {
+  const p = raid.players?.[pk]; if (!raid.bosses || !p || !present(p)) return null;
+  const melee = ['Rogue', 'Warrior'].includes(p.cls), checks = [];
+  for (const b of raid.bosses) {
+    const sn = b.p?.[pk]; if (!sn) continue;
+    const prog = priorKills(raid, b.e) < 2, noFlask = melee || (p.cls === 'Druid' && sn.cat), miss = [];
+    if (prog) {
+      if (!noFlask && !sn.f) miss.push('flask');
+      if (sn.e < 2) miss.push(sn.e ? '2nd elixir' : '2 elixirs');
+      if (!sn.d) miss.push('food'); if (!sn.w) miss.push('weapon oil/stone'); if (!sn.p) miss.push('combat potion');
+    } else {
+      if (!sn.f && sn.e < 2) miss.push(sn.e ? 'flask or 2nd elixir' : 'flask or 2 elixirs');
+      if (!sn.d) miss.push('food'); if (!sn.w) miss.push('weapon oil/stone');
+    }
+    checks.push({ boss: b.n, prog, kill: !!b.k, miss });
+  }
+  if (!checks.length) return null;
+  const failed = checks.filter(c => c.miss.length);
+  return { ok: !failed.length, checks, failed, dismissed: !!raid.dismissed?.[pk] };
+}
+const flagged = x => x && !x.ok && !x.dismissed;
+function flagHtml(x) {
+  if (!x) return '';
+  if (x.ok) return '<span class="flag ok" title="Met expectations on every boss">✓ expectations</span>';
+  const why = x.failed.map(c => `${c.boss} (${c.prog ? 'progression' : 'farm'}): no ${c.miss.join(', ')}`).join('\n');
+  return x.dismissed ? `<span class="flag off" title="${esc(why)}">dismissed</span>` : `<span class="flag no" title="${esc(why)}">⚠ expectations</span>`;
+}
+async function toggleDismiss(key, pk) {
+  if (!writeToken) return;
+  const targets = [current, ...results, store.raids.find(r => r.key === key)].filter(r => r && r.key === key);
+  const on = !targets[0]?.dismissed?.[pk];
+  for (const r of new Set(targets)) { r.dismissed = { ...(r.dismissed || {}) }; if (on) r.dismissed[pk] = true; else delete r.dismissed[pk]; }
+  if (store.raids.some(r => r.key === key)) { try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); } }
+  render();
+}
+function expectationsHtml(r, pk) {
+  const x = expectations(r, pk);
+  if (!x) return r.bosses ? '' : '<div class="dim small" style="margin-top:6px;">Expectations: re-import this raid to check them.</div>';
+  return `<div style="margin-top:8px;"><b class="small">Expectations</b> ${flagHtml(x)}
+    ${!x.ok && writeToken ? `<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(pk)}')">${x.dismissed ? 'Restore flag' : 'Dismiss flag'}</button>` : ''}
+    <table class="exp-list"><tbody>${x.checks.map(c => `<tr><td>${esc(c.boss)}${c.kill ? '' : ' <span class="dim small">(not killed)</span>'}</td><td class="dim small">${c.prog ? 'progression' : 'farm'}</td>
+      <td>${c.miss.length ? `<span style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</span>` : '<span style="color:var(--green)">✓</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+}
 function logCounts() {
   const m = new Map();
   for (const r of store.raids) for (const [k] of presentPlayers(r)) (m.get(k) || m.set(k, new Set()).get(k)).add(r.code);
@@ -667,6 +755,7 @@ function memberStats(raids = filteredRaids(), { all = false } = {}) {
     e.att = e.possible ? 100 * e.attended / e.possible : null;
     e.gold = avg(e.raids.map(x => x.s.copper)); e.total = e.raids.reduce((a, x) => a + x.s.copper, 0);
     e.uses = avg(e.raids.map(x => x.s.count)); e.last = e.raids[e.raids.length - 1].r.date;
+    e.flags = e.raids.filter(x => flagged(expectations(x.r, e.key))).length;
   }
   return [...m.values()];
 }
@@ -678,13 +767,13 @@ function renderRaids() {
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
       <button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button></div>` : ''}
     <div id="msg" class="msg"></div>
-    <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Gold</th><th></th></tr></thead><tbody>
+    <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Flags</th><th class="num">Gold</th><th></th></tr></thead><tbody>
     ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
-        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num gold">${fmtGold(g, true)}</td>
+        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num">${r.bosses ? (n => n ? `<span style="color:var(--orange)" title="Raiders who didn't meet expectations">⚠ ${n}</span>` : '<span class="dim">—</span>')(presentPlayers(r).filter(([k, p]) => knownClass(p.cls) && flagged(expectations(r, k))).length) : '<span class="dim small" title="Re-import to check expectations">?</span>'}</td><td class="num gold">${fmtGold(g, true)}</td>
         <td class="num" style="white-space:nowrap;">${writeToken ? `<button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="event.stopPropagation();reimportOne('${r.key}')">Re-import</button>
           <button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
-      || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
+      || '<tr><td colspan="8" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div></div>`;
 }
 // ── Re-import: read a saved raid's log again with today's rules ──
@@ -702,6 +791,7 @@ async function reimportRaid(key, progress) {
     const prev = store.raids.find(x => x.key === r.key) || old;
     r.items = { ...prev.items }; r.prices = { ...prev.prices };
     if (r.key === prev.key && prev.size) r.size = prev.size;   // same raid: keep its (maybe hand-set) size
+    if (r.key === prev.key && prev.dismissed) r.dismissed = { ...prev.dismissed };
     await priceRaid(r, progress);
     delete r.dbg; r.savedAt = new Date().toISOString();
   }
@@ -738,20 +828,20 @@ function openSaved(key) { const r = store.raids.find(x => x.key === key); curren
 
 function renderMembers() {
   const stats = memberStats();
-  const val = { name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, last: e => e.last };
+  const val = { flags: e => e.flags, name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, last: e => e.last };
   stats.sort((a, b) => { const x = val[sortState.col](a), y = val[sortState.col](b); return (x < y ? -1 : x > y ? 1 : 0) * sortState.dir || a.name.localeCompare(b.name); });
   const th = (label, col, cls = '') => `<th class="sort ${cls}" onclick="setSort('${col}')">${label}${sortState.col === col ? (sortState.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
   const raids = filteredRaids(), counts = logCounts();
   const hidden = memberStats(raids, { all: true }).filter(e => !listedSet().has(e.key)).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
-      ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
+      ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}${th('Flags', 'flags', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
     ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
       const manual = store.included.includes(e.key) && !((counts.get(e.key)?.size || 0) >= 2 && knownClass(e.cls));
       return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}${manual ? ` · added by hand${writeToken ? ` <a class="link" onclick="event.stopPropagation();toggleInclude('${e.key}')" title="Hide again until they're in a 2nd log">✕</a>` : ''}` : ''}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
-        <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td>
+        <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td><td class="num" title="Raids where they didn't meet expectations (not counting dismissed flags)">${e.flags ? `<span style="color:var(--orange)">⚠ ${e.flags}</span>` : '<span class="dim">—</span>'}</td>
         <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
-        <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="7" class="dim">No saved raids yet.</td></tr>'}
+        <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="8" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>
   ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Hidden raiders (${hidden.length}) — not in Members, Compare or guild averages</summary>
     <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
@@ -779,9 +869,9 @@ function renderMember() {
       </div>
       <h2>Gold per raid vs guild average</h2><div class="chart-box"><canvas id="cMember"></canvas></div>
     </div>
-    <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
+    <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.key === r.key);
-        return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.key}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td>
+        return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.key}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
