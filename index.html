@@ -269,7 +269,7 @@ function ciSnap(e, nameOf, isConsumable) {
 // before the pull is NOT held against them: re-drinks between pulls never show in the log (a wipe drops
 // every elixir, and the kill pull after it would otherwise always look bare).
 function activeAtPull(sn, evs, pull, nameOf, end = pull, untrusted = new Set()) {
-  const out = { ...sn, cb: [...(sn.cb || [])], x: [...(sn.x || [])], pre: [...(sn.pre || [])] }, have = new Set(out.cb);
+  const out = { ...sn, cb: [...(sn.cb || [])], x: [...(sn.x || [])], pre: [...(sn.pre || [])], redrink: [] }, have = new Set(out.cb);
   for (const [aid, list] of evs) {
     const name = nameOf(aid); if (!name || have.has(name)) continue;
     const dur = buffMinutes(aid, name) * 60e3;
@@ -279,6 +279,8 @@ function activeAtPull(sn, evs, pull, nameOf, end = pull, untrusted = new Set()) 
     const benefit = untrusted.has(aid) && !isPotionName(name) && real.length && !(next && next.t <= end && next.kind === 'applybuff');
     const up = inFight || benefit || (dur && ((next && next.kind !== 'applybuff' && next.t - pull <= dur) || (prev && prev.kind !== 'removebuff' && pull - prev.t <= dur)));
     if (!up) continue;
+    // credited only because of the benefit rule after it faded/dropped → an unseen re-drink happened
+    if (benefit && !inFight && prev && prev.kind === 'removebuff' && !(next && next.kind !== 'applybuff' && next.t - prev.t <= dur && dur)) out.redrink.push([aid, prev.t]);
     have.add(name); out.cb.push(name);
     if (isFlaskBuff(aid, name)) { out.f = 1; out.fn = name; continue; }
     if (isFoodBuff(aid, name)) { out.d = 1; continue; }
@@ -493,6 +495,7 @@ async function readReport({ code, site }, progress) {
     }
     for (const [aid, [up, seen]] of tally) if (seen * 2 < up) untrusted.add(aid);
     for (const [, list] of evBy) for (const [aid] of list) if (aid >= 1e6 && !inSnap.has(KNOWN_BUFFS[aid] || abil.get(aid))) untrusted.add(aid);
+    const redrunk = new Map();
     const byEnc = new Map();
     for (const f of boss) { const c = byEnc.get(f.encounterID); if (!c || (f.kill && !c.kill) || (!!f.kill === !!c.kill && f.endTime - f.startTime > c.endTime - c.startTime)) byEnc.set(f.encounterID, f); }
     const bosses = [...byEnc.values()].sort((a, b) => a.startTime - b.startTime).map(f => {
@@ -500,7 +503,10 @@ async function readReport({ code, site }, progress) {
       for (const id of f.friendlyPlayers) {
         const sn0 = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn0 || !a) continue;
         const sn = activeAtPull(sn0, evBy.get(id) || [], f.startTime, aid => KNOWN_BUFFS[aid] || abil.get(aid) || '', f.endTime, untrusted);
-        const pn = [...new Set([...(potNames.get(f.id + ':' + id) || []), ...(sn.pre || [])])]; const { pre, ...rest } = sn; void pre;
+        // Unseen re-drinks that the credit above relies on count as uses (once per fade/death)
+        const pl = g.players[normalizeName(baseName(a.name))];
+        for (const [aid, t] of sn.redrink) { const rk = id + ':' + aid; if (pl && redrunk.get(rk) !== t) { redrunk.set(rk, t); pl.u[aid] = (pl.u[aid] || 0) + 1; g.names[aid] ||= KNOWN_BUFFS[aid] || abil.get(aid) || `Buff ${aid}`; } }
+        const pn = [...new Set([...(potNames.get(f.id + ':' + id) || []), ...(sn.pre || [])])]; const { pre, redrink, ...rest } = sn; void pre; void redrink;
         pp[normalizeName(baseName(a.name))] = { ...rest, p: pn.length ? 1 : 0, pn };
       }
       return { e: f.encounterID, n: f.name, k: f.kill ? 1 : 0, p: pp };
