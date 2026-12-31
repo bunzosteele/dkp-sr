@@ -691,7 +691,7 @@ async function analyze() {
     const { raids, skipped } = await readReport(ref, progress);
     for (const raid of raids) {
       const saved = store.raids.find(r => r.key === raid.key);
-      if (saved) { raid.items = { ...saved.items }; raid.prices = { ...saved.prices }; raid.size = saved.size; raid.dismissed = { ...(saved.dismissed || {}) }; }  // keep frozen prices, dismissed flags
+      if (saved) { raid.items = { ...saved.items }; raid.prices = { ...saved.prices }; raid.size = saved.size; raid.dismissed = { ...(saved.dismissed || {}) }; raid.lowered = { ...(saved.lowered || {}) }; }  // keep frozen prices, officer flag changes
       await priceRaid(raid, progress);
     }
     results = raids; skippedZones = skipped; current = raids[0];
@@ -1174,7 +1174,8 @@ function expectations(raid, pk) {
   const ok = !failed.length || grace;
   // Way off: short on more than half the fights, and 2+ strikes on at least one of them
   const bad = !ok && failed.length > 0.5 * checks.length && failed.some(c => short(c) >= 2);
-  return { ok, grace, bad, level: ok ? 'ok' : bad ? 'bad' : 'warn', checks, failed, dismissed: !!raid.dismissed?.[pk] };
+  const lowered = bad && !!raid.lowered?.[pk];   // an officer turned ✕ into ⚠
+  return { ok, grace, bad: bad && !lowered, lowered, level: ok ? 'ok' : bad && !lowered ? 'bad' : 'warn', checks, failed, dismissed: !!raid.dismissed?.[pk] };
 }
 const flagged = x => x && !x.ok && !x.dismissed;
 const flagLevel = x => !flagged(x) ? null : x.bad ? 'bad' : 'warn';
@@ -1189,13 +1190,16 @@ function flagHtml(x) {
   if (x.grace) return `<span class="flag ok" title="${esc('Met expectations — short one consumable on fewer than 25% of the fights:\n' + why)}">✓</span>`;
   if (x.ok) return '<span class="flag ok" title="Met expectations on every boss">✓</span>';
   if (x.dismissed) return `<span class="flag ok" title="${esc('Met expectations (flag dismissed by an officer). Missed:\n' + why)}">✓*</span>`;
-  return x.bad ? `<span class="flag bad" title="${esc('Way off expectations:\n' + why)}">✕</span>` : `<span class="flag no" title="${esc('Missed expectations:\n' + why)}">⚠</span>`;
+  return x.bad ? `<span class="flag bad" title="${esc('Way off expectations:\n' + why)}">✕</span>` : `<span class="flag no" title="${esc((x.lowered ? 'Missed expectations (lowered from ✕ by an officer):\n' : 'Missed expectations:\n') + why)}">⚠${x.lowered ? '*' : ''}</span>`;
 }
-async function toggleDismiss(key, pk) {
+// Officer overrides per raid+raider: 'dismissed' (counts as met) or 'lowered' (✕ shown as ⚠)
+const toggleDismiss = (key, pk) => toggleMark(key, pk, 'dismissed');
+const toggleLower = (key, pk) => toggleMark(key, pk, 'lowered');
+async function toggleMark(key, pk, field) {
   if (!writeToken) return;
   const targets = [current, ...results, store.raids.find(r => r.key === key)].filter(r => r && r.key === key);
-  const on = !targets[0]?.dismissed?.[pk];
-  for (const r of new Set(targets)) { r.dismissed = { ...(r.dismissed || {}) }; if (on) r.dismissed[pk] = true; else delete r.dismissed[pk]; }
+  const on = !targets[0]?.[field]?.[pk];
+  for (const r of new Set(targets)) { r[field] = { ...(r[field] || {}) }; if (on) r[field][pk] = true; else delete r[field][pk]; }
   if (store.raids.some(r => r.key === key)) { try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); } }
   const y = window.scrollY; render(); window.scrollTo(0, y);
 }
@@ -1204,7 +1208,7 @@ function expectationsHtml(r, pk, collapsed = false) {
   if (!x) return r.bosses ? '' : '<div class="dim small" style="margin-top:6px;">Expectations: re-import this raid to check them.</div>';
   const head = `<b${collapsed ? '' : ' class="small"'}>Expectations</b> ${flagHtml(x)}${x.grace ? ' <span class="dim small">short one consumable on fewer than 25% of the fights — counts as met</span>' : ''}`;
   return `${collapsed ? `<details style="margin-top:10px;"><summary class="link">${head}</summary><div>` : `<div style="margin-top:8px;">${head}`}
-    ${!x.ok && writeToken ? `<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(pk)}')">${x.dismissed ? 'Restore flag' : 'Dismiss flag'}</button>` : ''}
+    ${!x.ok && writeToken ? `${(x.bad || x.lowered) && !x.dismissed ? `<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleLower('${esc(r.key)}','${esc(pk)}')">${x.lowered ? 'Restore ✕' : 'Lower to ⚠'}</button>` : ''}<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(pk)}')">${x.dismissed ? 'Restore flag' : 'Dismiss flag'}</button>` : ''}
     <table class="exp-list"><tbody>${x.checks.map(c => `<tr><td>${esc(c.boss)}${c.kill ? '' : ' <span class="dim small">(not killed)</span>'}</td><td class="dim small">${c.prog ? 'progression' : 'farm'}</td>
       <td>${c.miss.length ? `<div style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</div>` : ''}${c.sub.map(t => `<div style="color:var(--orange)">Suboptimal: ${esc(t)}</div>`).join('')}
         ${!c.miss.length && !c.sub.length ? '<span style="color:var(--green)">✓</span>' : ''}${c.notes.map(t => `<div class="dim small">${esc(t)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>${collapsed ? '</details>' : ''}`;
@@ -1298,6 +1302,7 @@ async function reimportRaid(key, progress) {
     r.items = { ...prev.items }; r.prices = { ...prev.prices };
     if (r.key === prev.key && prev.size) r.size = prev.size;   // same raid: keep its (maybe hand-set) size
     if (r.key === prev.key && prev.dismissed) r.dismissed = { ...prev.dismissed };
+    if (r.key === prev.key && prev.lowered) r.lowered = { ...prev.lowered };
     await priceRaid(r, progress);
     delete r.dbg; r.savedAt = new Date().toISOString();
   }
@@ -1388,7 +1393,7 @@ function renderMember() {
     </div>
     <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Expectations</th><th class="num">Sweat</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().filter(r => e.raids.some(y => y.r.key === r.key)).map(r => { const x = e.raids.find(y => y.r.key === r.key);
-        return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for consumables, expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
+        return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for consumables, expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? `${(ex.bad || ex.lowered) && !ex.dismissed ? ` <a class="link small" onclick="event.stopPropagation();toggleLower('${esc(r.key)}','${esc(e.key)}')">${ex.lowered ? 'restore ✕' : 'lower'}</a>` : ''} <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
           ${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${x ? fmtGold(x.s.copper) : ''}</td>`)(x ? goldVsAvg(x.s.copper, guildAvg[raids.indexOf(r)]) : {})}</tr>
           ${x && openMemberRaid.has(r.key) ? `<tr><td colspan="5"><b class="small">Consumables used</b><div style="margin-top:4px;">${x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</div>${expectationsHtml(r, e.key, true)}${sweatHtml(r, e.key)}</td></tr>` : ''}`; }).join('')}
