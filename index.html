@@ -847,9 +847,9 @@ function sizeFilterHtml(phase = false) {
   const set = sizeSet();
   return `<div class="row" style="margin-bottom:12px;"><span class="dim small">Raid size:</span>${['all', '10', '20', '40'].map(s =>
     `<button class="chip ${(s === 'all' ? sizeFilter === 'all' : set.has(s)) ? 'on' : ''}" onclick="setSize('${s}')">${s === 'all' ? 'All' : s + '-man'}</button>`).join('')}
-    <span class="dim small">${n} saved</span>
-    ${phase ? `<span class="row" style="margin-left:auto;"><span class="dim small">Raid type:</span>${[['all', 'All'], ['prog', 'Progression'], ['farm', 'Farm']].map(([k, l]) =>
-      `<button class="chip ${phaseFilter === k ? 'on' : ''}" onclick="setPhase('${k}')">${l}</button>`).join('')}</span>` : ''}</div>`;
+    <span class="row" style="margin-left:auto;">${phase ? `<span class="dim small">Raid type:</span>${[['all', 'All'], ['prog', 'Progression'], ['farm', 'Farm']].map(([k, l]) =>
+      `<button class="chip ${phaseFilter === k ? 'on' : ''}" onclick="setPhase('${k}')">${l}</button>`).join('')}` : ''}
+      <span class="dim small" style="margin-left:6px;" title="Saved raids matching ${phase ? 'both filters' : 'the raid size filter'}">${n} raid${n === 1 ? '' : 's'}</span></span></div>`;
 }
 // 'All' clears the choice; a size toggles on/off, so several can be picked (all three, or none, = All)
 function setSize(s) {
@@ -1308,7 +1308,7 @@ function renderRaids() {
   const th = (label, col, cls = '', title = '') => `<th class="sort ${cls}" onclick="setRaidSort('${col}')"${title ? ` title="${title}"` : ''}>${label}${raidSort.col === col ? (raidSort.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
   $('main').innerHTML = `${sizeFilterHtml(true)}<div class="card">
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
-      <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button>
+      <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()" title="Re-import every raid in the list below">Re-import all</button>
       <button class="btn small ghost" ${repricing || reimporting ? 'disabled' : ''} onclick="repriceAll()" title="Price Well Fed as the cheapest matching food, Demonic Runes as Dark Runes, Blasted Lands buffs and Jujus from their quest items">Update prices</button>
       <button class="btn small ghost" ${benching || reimporting ? 'disabled' : ''} onclick="benchAll(false)" title="Fetch the world top-10 consumables for every spec and boss that doesn't have them yet">Fetch sweatiness benchmarks</button></span></div>` : ''}
     <div id="msg" class="msg"></div>
