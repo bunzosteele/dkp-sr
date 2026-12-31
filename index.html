@@ -256,6 +256,30 @@ function ciSnap(e, nameOf, isConsumable) {
   return fl;
 }
 
+// Warcraft Logs' pull snapshot sometimes leaves out a buff that was up (seen with WoW Forever's own
+// spells, e.g. Elixir of the Whale): it then only shows up fading mid-fight. So a consumable also
+// counts as up at the pull when its next event after the pull is a fade/refresh within one duration,
+// or its last event before the pull applied/refreshed it less than one duration earlier.
+function activeAtPull(sn, evs, pull, nameOf) {
+  const out = { ...sn, cb: [...(sn.cb || [])], x: [...(sn.x || [])], pre: [...(sn.pre || [])] }, have = new Set(out.cb);
+  for (const [aid, list] of evs) {
+    const name = nameOf(aid); if (!name || have.has(name)) continue;
+    const dur = buffMinutes(aid, name) * 60e3; if (!dur) continue;
+    const real = list.filter(o => o.kind !== 'snap');
+    const next = real.find(o => o.t >= pull), prev = [...real].reverse().find(o => o.t < pull);
+    const up = (next && next.kind !== 'applybuff' && next.t - pull <= dur) || (prev && prev.kind !== 'removebuff' && pull - prev.t <= dur);
+    if (!up) continue;
+    have.add(name); out.cb.push(name);
+    if (isFlaskBuff(aid, name)) { out.f = 1; out.fn = name; continue; }
+    if (isFoodBuff(aid, name)) { out.d = 1; continue; }
+    if (isPotionName(name)) { out.pre.push(name); continue; }
+    if (isElixirBuff(aid, name)) out.e = (out.e || 0) + 1;
+    if (isElixirBuff(aid, name) || /juju|firewater|troll's blood/i.test(name)) out.x.push(name);
+    if (/^(arcane intellect|arcane brilliance)$/i.test(name)) out.ai = 1;
+  }
+  return out;
+}
+
 // One log can hold several raids (e.g. Onyxia then Barrow Deeps) plus non-raid stretches
 // (a dungeon, a city, world content). Every fight, trash included, knows its zone, so the log
 // is split into one raid per run of fights in a raid zone — a zone with at least one boss and
@@ -441,12 +465,15 @@ async function readReport({ code, site }, progress) {
     const n = inBoss.size || g.ids.size;
     let key = segs.length > 1 ? `${code}-${g.zk}` : code; while (keys.has(key)) key += '+'; keys.add(key);
     // One checked pull per boss: its kill, else its longest attempt. p = what each raider had at the pull.
+    const evBy = new Map();   // actorId → [[abilityId, observations]]
+    for (const [k, list] of g.obs) { const [tid, aid] = k.split(':').map(Number); (evBy.get(tid) || evBy.set(tid, []).get(tid)).push([aid, list]); }
     const byEnc = new Map();
     for (const f of boss) { const c = byEnc.get(f.encounterID); if (!c || (f.kill && !c.kill) || (!!f.kill === !!c.kill && f.endTime - f.startTime > c.endTime - c.startTime)) byEnc.set(f.encounterID, f); }
     const bosses = [...byEnc.values()].sort((a, b) => a.startTime - b.startTime).map(f => {
       const pp = {};
       for (const id of f.friendlyPlayers) {
-        const sn = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn || !a) continue;
+        const sn0 = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn0 || !a) continue;
+        const sn = activeAtPull(sn0, evBy.get(id) || [], f.startTime, aid => KNOWN_BUFFS[aid] || abil.get(aid) || '');
         const pn = [...new Set([...(potNames.get(f.id + ':' + id) || []), ...(sn.pre || [])])]; const { pre, ...rest } = sn; void pre;
         pp[normalizeName(baseName(a.name))] = { ...rest, p: pn.length ? 1 : 0, pn };
       }
