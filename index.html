@@ -1032,8 +1032,8 @@ function sweatScale(values) {
 function sweatHtml(r, pk) {
   const s = sweatRaid(r, pk), p = r.players?.[pk];
   if (!s) return p && !p.spec ? '<div class="dim small" style="margin-top:8px;">Sweatiness: no spec for this raider (re-import the raid).</div>' : '';
-  return `<details style="margin-top:10px;"><summary class="link"><b>Sweatiness ${sweatPct(s.score)}</b> <span class="dim small">vs the world's top ${esc(p.spec)} ${esc(p.cls)}s on each boss — half items matched, half gold value matched</span></summary>
-    <table class="exp-list"><tbody>${(col => s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${col(x.score)};white-space:nowrap;">${sweatPct(x.score)}<div class="dim small">items ${sweatPct(x.items)} · gold ${x.gold == null ? '—' : sweatPct(x.gold)}</div></td>
+  return `<details style="margin-top:10px;"><summary class="link" title="vs the world's top 10 ${esc(p.spec)} ${esc(p.cls)}s on each boss"><b>Sweatiness ${sweatPct(s.score)}</b></summary>
+    <table class="exp-list"><tbody>${(col => s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${col(x.score)};white-space:nowrap;">${sweatPct(x.score)}</td>
       <td class="small">${x.got.filter(g => g.credit < 1).map(g => `<div style="color:var(--orange)">${g.credit ? 'lower tier' : 'missing'}: ${esc(g.label)}${g.top && g.top !== g.label ? ` <span class="dim">(top used ${esc(g.top)}${g.have ? `, you ${esc(g.have)}` : ''})</span>` : g.have ? ` <span class="dim">(you ${esc(g.have)})</span>` : ''}</div>`).join('') || '<span style="color:var(--green)">everything the top players used ✓</span>'}</td></tr>`).join(''))(sweatScale(s.per.map(x => x.score)))}</tbody></table></details>`;
 }
 
@@ -1199,14 +1199,15 @@ async function toggleDismiss(key, pk) {
   if (store.raids.some(r => r.key === key)) { try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); } }
   const y = window.scrollY; render(); window.scrollTo(0, y);
 }
-function expectationsHtml(r, pk) {
+function expectationsHtml(r, pk, collapsed = false) {
   const x = expectations(r, pk);
   if (!x) return r.bosses ? '' : '<div class="dim small" style="margin-top:6px;">Expectations: re-import this raid to check them.</div>';
-  return `<div style="margin-top:8px;"><b class="small">Expectations</b> ${flagHtml(x)}${x.grace ? ' <span class="dim small">short one consumable on fewer than 25% of the fights — counts as met</span>' : ''}
+  const head = `<b${collapsed ? '' : ' class="small"'}>Expectations</b> ${flagHtml(x)}${x.grace ? ' <span class="dim small">short one consumable on fewer than 25% of the fights — counts as met</span>' : ''}`;
+  return `${collapsed ? `<details style="margin-top:10px;"><summary class="link">${head}</summary><div>` : `<div style="margin-top:8px;">${head}`}
     ${!x.ok && writeToken ? `<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(pk)}')">${x.dismissed ? 'Restore flag' : 'Dismiss flag'}</button>` : ''}
     <table class="exp-list"><tbody>${x.checks.map(c => `<tr><td>${esc(c.boss)}${c.kill ? '' : ' <span class="dim small">(not killed)</span>'}</td><td class="dim small">${c.prog ? 'progression' : 'farm'}</td>
       <td>${c.miss.length ? `<div style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</div>` : ''}${c.sub.map(t => `<div style="color:var(--orange)">Suboptimal: ${esc(t)}</div>`).join('')}
-        ${!c.miss.length && !c.sub.length ? '<span style="color:var(--green)">✓</span>' : ''}${c.notes.map(t => `<div class="dim small">${esc(t)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
+        ${!c.miss.length && !c.sub.length ? '<span style="color:var(--green)">✓</span>' : ''}${c.notes.map(t => `<div class="dim small">${esc(t)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>${collapsed ? '</details>' : ''}`;
 }
 function logCounts() {
   const m = new Map();
@@ -1385,12 +1386,12 @@ function renderMember() {
       ${e.raids.some(x => x.sw != null) ? '<div class="chart-box"><canvas id="cSweat"></canvas></div>' : `<div class="dim small">No benchmarks yet — ${writeToken ? 'use “Fetch sweatiness benchmarks” on Saved raids (re-import older raids first so their specs are known).' : 'an officer needs to fetch them.'}</div>`}
       <h2>Gold per raid vs guild average</h2><div class="chart-box"><canvas id="cMember"></canvas></div>
     </div>
-    <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th class="num">Sweat</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
+    <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Expectations</th><th class="num">Sweat</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().filter(r => e.raids.some(y => y.r.key === r.key)).map(r => { const x = e.raids.find(y => y.r.key === r.key);
-        return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
+        return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for consumables, expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
-          <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td>${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${x ? fmtGold(x.s.copper) : ''}</td>`)(x ? goldVsAvg(x.s.copper, guildAvg[raids.indexOf(r)]) : {})}</tr>
-          ${x && openMemberRaid.has(r.key) ? `<tr><td colspan="7">${expectationsHtml(r, e.key)}${sweatHtml(r, e.key)}</td></tr>` : ''}`; }).join('')}
+          ${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${x ? fmtGold(x.s.copper) : ''}</td>`)(x ? goldVsAvg(x.s.copper, guildAvg[raids.indexOf(r)]) : {})}</tr>
+          ${x && openMemberRaid.has(r.key) ? `<tr><td colspan="5"><b class="small">Consumables used</b><div style="margin-top:4px;">${x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</div>${expectationsHtml(r, e.key, true)}${sweatHtml(r, e.key)}</td></tr>` : ''}`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
   const sw = e.raids.filter(x => x.sw != null);
