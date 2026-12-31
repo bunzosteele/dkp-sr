@@ -214,7 +214,7 @@ function buffMinutes(id, name) {
 }
 const KNOWN_CASTS = { 17531: 'Major Mana Potion', 17530: 'Superior Mana Potion', 17534: 'Major Healing Potion', 16666: 'Demonic Rune', 27869: 'Dark Rune', 13241: 'Goblin Sapper Charge', 19769: 'Thorium Grenade' };
 const TEMP_ENCHANTS = { 2506: 'Elemental Sharpening Stone', 1643: 'Dense Sharpening Stone', 1703: 'Dense Weightstone', 483: 'Solid Sharpening Stone', 2628: 'Brilliant Wizard Oil',
-  2629: 'Brilliant Mana Oil', 2627: 'Wizard Oil', 2625: 'Lesser Mana Oil', 2685: 'Blessed Wizard Oil', 2684: 'Consecrated Sharpening Stone', 25: 'Shadow Oil', 26: 'Frost Oil' };
+  2629: 'Brilliant Mana Oil', 2627: 'Wizard Oil', 2625: 'Lesser Mana Oil', 2626: 'Lesser Wizard Oil', 2623: 'Minor Wizard Oil', 2624: 'Minor Mana Oil', 2685: 'Blessed Wizard Oil', 2684: 'Consecrated Sharpening Stone', 25: 'Shadow Oil', 26: 'Frost Oil' };
 const DEFAULT_ITEM = { 17626: 13510, 17627: 13511, 17628: 13512, 17629: 13513, 17538: 13452, 11405: 9206, 17539: 13454, 11390: 9155, 11474: 9264, 26276: 21546, 7844: 6373,
   21920: 17708, 11348: 13445, 11349: 8951, 3593: 3825, 24361: 20004, 24363: 20007, 11371: 9088, 16329: 12460, 16323: 12451, 16326: 12455, 16325: 12457, 24382: 20079, 24383: 20081,
   24417: 20080, 10667: 8410, 10668: 8411, 10669: 8412, 10692: 8423, 10693: 8424, 17038: 12820, 18125: 13810, 18141: 13813, 17528: 13442, 6615: 5634, 3169: 3387, 11359: 9030,
@@ -709,13 +709,17 @@ const BETTER = {
   'mageblood': 'Greater Mageblood Elixir', 'lesser mageblood': 'Greater Mageblood Elixir', 'minor mageblood': 'Greater Mageblood Elixir',
   "mighty troll's blood": "Major Troll's Blood Potion", "strong troll's blood": "Major Troll's Blood Potion", "weak troll's blood": "Major Troll's Blood Potion",
 };
+// WoW Forever (Dec 2026): Brilliant Wizard Oil and Brilliant Mana Oil aren't obtainable yet, so Wizard Oil and
+// Lesser Mana Oil are the top oils. Elemental Sharpening Stone (plans drop from raid trash) is the top stone.
+// Flasks aren't ranked: any flask is fine.
 const WEAPON_BETTER = [
-  [/^(minor |lesser )?wizard oil$/i, 'Brilliant Wizard Oil'], [/^(minor |lesser )mana oil$/i, 'Brilliant Mana Oil'],
+  [/^(minor |lesser )wizard oil$/i, 'Wizard Oil'], [/^minor mana oil$/i, 'Lesser Mana Oil'],
   [/^(rough |coarse |heavy |solid |dense )(sharpening stone|weightstone)$/i, 'Elemental Sharpening Stone'],
 ];
 const POTION_BETTER = [
-  [/^superior frenzy/i, 'Major Frenzy Potion'], [/^superior spellblasting/i, 'Major Spellblasting Potion'], [/^superior mender/i, "Major Mender's Potion"],
-  [/^(superior|greater) mana potion$/i, 'Major Mana Potion'], [/^(superior|greater) healing potion$/i, 'Major Healing Potion'],
+  [/^(?!major ).*\bfrenzy potion$/i, 'Major Frenzy Potion'], [/^(?!major ).*\bspellblasting potion$/i, 'Major Spellblasting Potion'],
+  [/^(?!major ).*\bmender's potion$/i, "Major Mender's Potion"],
+  [/^(minor |lesser |greater |superior )?mana potion$/i, 'Major Mana Potion'], [/^(minor |lesser |greater |superior )?healing potion$/i, 'Major Healing Potion'],
 ];
 const elixirKey = n => {
   let k = String(n || '').toLowerCase().trim().replace(/\s+potion$/, '');
