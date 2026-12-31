@@ -1043,7 +1043,7 @@ async function toggleDismiss(key, pk) {
   const on = !targets[0]?.dismissed?.[pk];
   for (const r of new Set(targets)) { r.dismissed = { ...(r.dismissed || {}) }; if (on) r.dismissed[pk] = true; else delete r.dismissed[pk]; }
   if (store.raids.some(r => r.key === key)) { try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); } }
-  render();
+  const y = window.scrollY; render(); window.scrollTo(0, y);
 }
 function expectationsHtml(r, pk) {
   const x = expectations(r, pk);
@@ -1195,7 +1195,9 @@ function renderMembers() {
       <td><span class="tag">${hiddenReason(e.key)}</span></td><td class="dim small">${e.raids.map(x => `${fmtShort(x.r.date)} ${esc(x.r.zone)}`).join(', ')}</td>
       <td class="num">${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}`;
 }
-function openMember(k) { memberKey = k; view = 'member'; render(); }
+function openMember(k) { memberKey = k; view = 'member'; openMemberRaid.clear(); render(); }
+const openMemberRaid = new Set();
+function toggleMemberRaid(k) { openMemberRaid.has(k) ? openMemberRaid.delete(k) : openMemberRaid.add(k); const y = window.scrollY; render(); window.scrollTo(0, y); }
 
 function renderMember() {
   const raids = filteredRaids(), e = memberStats(raids, { all: true }).find(x => x.key === memberKey), listed = listedSet();
@@ -1221,9 +1223,10 @@ function renderMember() {
     </div>
     <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th class="num">Sweat</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.key === r.key);
-        return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.key}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
+        return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
-          <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>`; }).join('')}
+          <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>
+          ${x && openMemberRaid.has(r.key) ? `<tr><td colspan="7">${expectationsHtml(r, e.key)}${sweatHtml(r, e.key)}</td></tr>` : ''}`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
   const sw = e.raids.filter(x => x.sw != null);
