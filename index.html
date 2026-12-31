@@ -501,7 +501,98 @@ async function priceRaid(raid, progress) {
   raid.priceHouse = await houseId();
   const items = [...new Set(keys.map(k => manualItem(k)?.id || raid.items[k]).filter(Boolean))].filter(it => raid.prices[it] === undefined);
   await pool(items, 4, async it => { try { raid.prices[it] = await priceOn(it, raid.date); } catch (e) { raid.prices[it] = null; } });
+  await priceDerived(raid).catch(() => {});
 }
+
+// ── Derived prices ──
+// Some consumables are priced from what goes into them rather than their own auction listing:
+//   Demonic Rune = a Dark Rune; Blasted Lands buffs = the beast parts the quest takes (1 per turn-in);
+//   Jujus = the E'ko (3 E'ko → 3 Jujus at Witch Doctor Mau'ari); Well Fed = the cheapest food that
+//   gives that exact bonus. Keys are item or buff names (both spellings for the Blasted Lands buffs).
+const PRICE_FROM = {
+  'Demonic Rune': [['Dark Rune', 1]],
+  'R.O.I.D.S.': [['Snickerfang Jowl', 3], ['Blasted Boar Lung', 2], ['Scorpok Pincer', 1]],
+  'Lung Juice Cocktail': [['Blasted Boar Lung', 3], ['Scorpok Pincer', 2], ['Basilisk Brain', 1]],
+  'Ground Scorpok Assay': [['Scorpok Pincer', 3], ['Vulture Gizzard', 2], ['Blasted Boar Lung', 1]],
+  'Cerebral Cortex Compound': [['Basilisk Brain', 10], ['Vulture Gizzard', 2]],
+  'Gizzard Gum': [['Vulture Gizzard', 10], ['Snickerfang Jowl', 2]],
+  'Juju Power': [["Winterfall E'ko", 1]], 'Juju Might': [["Frostmaul E'ko", 1]], 'Juju Flurry': [["Frostsaber E'ko", 1]],
+  'Juju Chill': [["Chillwind E'ko", 1]], 'Juju Escape': [["Ice Thistle E'ko", 1]], 'Juju Ember': [["Shardtooth E'ko", 1]], 'Juju Guile': [["Wildkin E'ko", 1]],
+};
+const BUFF_ITEM = { 'rage of ages': 'R.O.I.D.S.', 'spirit of the boar': 'Lung Juice Cocktail', 'strike of the scorpok': 'Ground Scorpok Assay', 'infallible mind': 'Cerebral Cortex Compound', 'spiritual domination': 'Gizzard Gum' };
+const derivedRecipe = name => { const n = String(name || '').replace(/\s*\(.*\)$/, '').trim(); const k = Object.keys(PRICE_FROM).find(x => normalizeName(x) === normalizeName(n)) || BUFF_ITEM[n.toLowerCase()]; return k ? { item: k, parts: PRICE_FROM[k] } : null; };
+async function partsPrice(parts, date) {
+  let sum = 0;
+  for (const [nm, qty] of parts) { const it = await itemByName(nm).catch(() => 0); const c = it ? await priceOn(it, date).catch(() => null) : null; if (!c) return null; sum += c * qty; }
+  return Math.round(sum);
+}
+// Well Fed: WoW Forever foods and the bonus each gives (WoW Forever wiki, Dec 2026)
+const FOODS = `Bobbing Apple|2 Stamina and Spirit;Cactus Apple Surprise|2 Stamina and Spirit;Winter Veil Cookie|2 Stamina and Spirit;Egg Nog|2 Stamina and Spirit;Beer Basted Boar Ribs|1 Strength;Boiled Clams|1 Stamina;Brilliant Smallfish|2 Attack Power;Chocolate Square|2 Stamina and Spirit;Cooked Crab Claw|1 Intellect;Crispy Bat Wing|1 Intellect;Gingerbread Cookie|2 Stamina and Spirit;Herb Baked Egg|1 Stamina;Kaldorei Spider Kabob|1 Stamina;Murloc Fin Soup|3 Stamina;Peace Tea|2 Healing Power;Roasted Boar Meat|1 Strength;Roasted Kodo Meat|1 Stamina;Slitherskin Mackerel|6 Attack Power;Smoked Bear Meat|1 Strength;Spiced Wolf Meat|1 Agility;Strider Stew|1 Intellect;Tasty Raptor Bites|1 Intellect;Venomous Smoothie|1 Spirit;Big Bear Steak|3 Strength;Blood Sausage|3 Strength;Breakfast Omelette|3 Stamina;Carrion Surprise|3 Stamina;Clam Chowder|3 Stamina;Coyote Steak|3 Agility;Crab Cake|3 Intellect;Crispy Lizard Tail|3 Stamina;Crocolisk Steak|3 Agility;Dry Pork Ribs|3 Strength;Expiring Crab Cake|3 Stamina;Expiring Crocolisk Steak|3 Stamina;Goretusk Liver Pie|3 Strength;Longjaw Mud Snapper|10 Attack Power;Pincer Bites|1 Intellect;Rainbow Fin Albacore|1 Spell Damage;Redridge Goulash|3 Intellect;Royal Tea|7 Healing Power;Skywall Souffle|1 Stamina;Slimy Smoothie|3 Spirit;Twice-Spiced Raptor Slice|3 Intellect;Smoked Sagefish|4 Spell Damage;Crocolisk Gumbo|5 Agility;Curiously Tasty Omelet|5 Stamina;Goblin Deviled Clams|5 Stamina;Gooey Spider Cake|5 Stamina;Hot Lion Chops|5 Agility;Lean Venison|5 Strength;Lean Wolf Steak|5 Agility;Mrrggl Smrrthle|5 Spirit;Mystery Stew|5 Stamina;Roast Raptor|5 Intellect;Root Tea|11 Healing Power;Seasoned Wolf Kabob|5 Agility;Soothing Turtle Bisque|5 Stamina;Succulent Pork Ribs|5 Strength;Barbecued Buzzard Wing|10 Intellect;Bear Brisket|10 Strength;Briny Seafood Stew|14 Spell Damage;Calcified Smoothie|10 Spirit;Giant Clam Scorcho|10 Stamina;Giant Scrambled Eggs|10 Stamina;Heavy Crocolisk Stew|10 Agility;Heavy Kodo Stew|10 Stamina;Hot Wolf Ribs|10 Agility;Mithril Head Trout|20 Attack Power;Plain Ol' Paletusk|10 Strength;Raging Raptor Ribs|10 Intellect;Spiced Chili Crab|10 Intellect;Tasty Lion Steak|10 Agility;Triage Tea|22 Healing Power;Sagefish Delight|7 Spell Damage;Cooked Glossy Mightfish|30 Attack Power;Grilled Squid|1% Critical Strike chance;Hot Smoked Bass|1% Critical Strike chance;Jungle Stew|15 Agility;Nightfin Soup|22 Spell Damage;Plated Armorfish|150 Armor;Poached Sunscale Salmon|40 Attack Power;Raptor Rouladen|15 Intellect;Runn Tum Tuber Surprise|15 Intellect;Savory Stag Sliders|15 Strength;Spider Sausage|15 Stamina;Spotted Yellowtail|22 Spell Damage;Spicy Smoothie|15 Spirit;Sunny Tea|33 Healing Power;Tender Wolf Steak|15 Agility;Undermine Clam Chowder|15 Stamina;Clamlette Surprise|12 Stamina and Spirit;Baked Salmon|28 Spell Damage;Bat Hachee|20 Intellect;Bear Bruscitti|20 Strength;Clam Linguine|20 Stamina;Dirge's Kickin' Chimaerok Chops|25 Stamina;Flank au Poivre|20 Agility;Lobster Stew|28 Spell Damage;Mightfish Steak|40 Attack Power;Prehistoric Pulled Raptor|20 Intellect;Sage's Tea|44 Healing Power;Savory Turtle Stew|20 Stamina;Smoked Desert Dumplings|20 Strength;Soaring Pamplona|20 Intellect;Steaming Stag Steak|20 Strength;Swiftstrike Steak|20 Agility;Wicked Smoothie|20 Spirit`.split(';').map(x => x.split('|'));
+function effectKey(text) {
+  let t = String(text || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').toLowerCase();
+  const sentence = t.match(/(increase|gain|improve)[^.]*\d[^.]*/); if (sentence) t = sentence[0];   // the bonus, not range or cast time
+  t = t.replace(/for \d+ (min|sec)\w*\.?/g, ' ').replace(/\d+ (min|sec)\w*/g, ' ');
+  const num = (t.match(/(\d+)\s*%?/) || [])[1]; if (!num) return null;
+  let stat;
+  if (/critical/.test(t)) stat = 'crit'; else if (/attack power/.test(t)) stat = 'ap'; else if (/fishing/.test(t)) stat = 'fishing'; else if (/movement speed/.test(t)) stat = 'speed';
+  else if (/spell damage/.test(t) || (/damage/.test(t) && /spells|magical/.test(t))) stat = 'sp'; else if (/heal/.test(t)) stat = 'heal'; else if (/armor/.test(t)) stat = 'armor';
+  else { const st = ['strength', 'agility', 'stamina', 'intellect', 'spirit'].filter(x => t.includes(x)); if (!st.length) return null; stat = st.join('+'); }
+  return stat + ':' + num;
+}
+const FOOD_BY_EFFECT = FOODS.reduce((m, [n, e]) => { const k = effectKey(e); if (k) (m[k] ||= []).push(n); return m; }, {});
+// What a Well Fed buff (by spell id) gives, from its Wowhead tooltip; remembered in this browser
+const wfCache = (() => { try { return JSON.parse(localStorage.getItem('wfEffect') || '{}'); } catch (_) { return {}; } })();
+async function wellFedEffect(id) {
+  if (wfCache[id] !== undefined) return wfCache[id];
+  const url = `https://nether.wowhead.com/${WOWHEAD_BRANCH}/tooltip/spell/${id}`;
+  let j;
+  try { const r = await fetch(url); if (!r.ok) throw new Error('Wowhead HTTP ' + r.status); j = await r.json(); }
+  catch (e) { const r = await fetch(`${CF_WORKER_URL}/proxy?url=${encodeURIComponent(url)}`); if (!r.ok) throw e; j = await r.json(); }   // if Wowhead blocks the browser
+  wfCache[id] = effectKey((j.buff || '') + ' ' + (j.tooltip || '')) || null;
+  try { localStorage.setItem('wfEffect', JSON.stringify(wfCache)); } catch (_) { /* full */ }
+  return wfCache[id];
+}
+// → { item, copper, food } for the cheapest food giving this Well Fed, at that date; null if unknown
+async function wellFedPrice(id, date) {
+  const eff = /^\d+$/.test(String(id)) ? await wellFedEffect(id).catch(() => null) : null; if (!eff) return null;
+  let best = null;
+  for (const food of FOOD_BY_EFFECT[eff] || []) {
+    const it = await itemByName(food).catch(() => 0); if (!it) continue;
+    const c = await priceOn(it, date).catch(() => null);
+    if (c && (!best || c < best.copper)) best = { item: it, copper: c, food };
+  }
+  return best;
+}
+// Apply the derived prices to one raid (re-done every time: these rules beat the item's own listing)
+async function priceDerived(raid) {
+  const keys = [...new Set(Object.values(raid.players).flatMap(p => Object.keys(p.u)))];
+  raid.wf ||= {};
+  let n = 0;
+  for (const k of keys) {
+    if (manualItem(k)) continue;   // an officer's match wins
+    const name = raid.names?.[k];
+    if (isWellFed(name)) {
+      const b = await wellFedPrice(k, raid.date); if (!b) continue;
+      raid.items[k] = b.item; raid.prices[b.item] = b.copper; raid.wf[k] = b.food; n++; continue;
+    }
+    const rec = derivedRecipe(name); if (!rec) continue;
+    const c = await partsPrice(rec.parts, raid.date); if (!c) continue;
+    let it = raid.items[k]; if (!it) { it = await itemByName(rec.item).catch(() => 0); if (!it) continue; raid.items[k] = it; }
+    raid.prices[it] = c; n++;
+  }
+  return n;
+}
+let repricing = false;
+async function repriceAll() {
+  if (!writeToken || repricing) return;
+  repricing = true; render();
+  let done = 0;
+  try {
+    for (const r of store.raids) { setMsg(`Updating prices: ${esc(r.title)} (${++done}/${store.raids.length})…`, 'busy'); await priceDerived(r); }
+    await saveStore(); repricing = false; render(); setMsg(`Prices updated for ${done} raids.`, 'ok');
+  } catch (e) { repricing = false; render(); setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
+}
+
 // Officers: "this consumable is that item". Re-prices every raid that used it, at each raid's own date.
 async function setItemFor(k, inputId) {
   const q = $(inputId)?.value.trim(); if (!q || !writeToken) return;
@@ -532,14 +623,14 @@ async function setItemFor(k, inputId) {
 function spend(raid, p) {
   const list = Object.entries(p.u || {}).map(([k, n]) => {
     const m = manualItem(k), item = m?.id || raid.items?.[k] || 0, each = item ? raid.prices?.[item] ?? null : null;
-    return { key: k, name: m?.name || raid.names?.[k] || k, n, item, each, copper: each ? each * n : 0 };
+    return { key: k, name: m?.name || raid.names?.[k] || k, n, item, each, copper: each ? each * n : 0, food: !m && raid.wf?.[k] || '' };
   }).sort((a, b) => b.copper - a.copper || b.n - a.n);
   return { copper: list.reduce((a, x) => a + x.copper, 0), list, count: list.reduce((a, x) => a + x.n, 0) };
 }
 // Links: the item when we know it; otherwise the buff's spell (its Wowhead tooltip shows what it gives)
 function wowheadHref(x) { return x.item ? `https://www.wowhead.com/${WOWHEAD_BRANCH}/item=${x.item}` : /^\d+$/.test(x.key) ? `https://www.wowhead.com/${WOWHEAD_BRANCH}/spell=${x.key}` : null; }
 function useChip(x) {
-  const tip = `${x.name}: ${x.n}×${String(x.key).startsWith('we:') ? ' (estimated)' : ''}${x.each ? ` · ${fmtGold(x.each)} each` : ' · no auction house price'}`;
+  const tip = `${x.name}: ${x.n}×${String(x.key).startsWith('we:') ? ' (estimated)' : ''}${x.each ? ` · ${fmtGold(x.each)} each` : ' · no auction house price'}${x.food ? ` · priced as ${x.food}, the cheapest food with this bonus` : ''}`;
   const href = wowheadHref(x), nm = href ? `<a href="${href}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name);
   return `<span class="use${x.each ? '' : ' nop'}" title="${esc(tip)}">${nm} <b>×${x.n}</b>${x.copper ? `<span class="g">${fmtGold(x.copper)}</span>` : ''}</span>`;
 }
@@ -663,7 +754,7 @@ function renderAnalyze(keepMsg) {
       <h2>Raid totals by consumable</h2>
       <div class="scroll"><table><thead><tr><th>Consumable</th><th class="num">Used</th><th class="num">Raiders</th><th class="num">Price</th><th class="num">Total</th></tr></thead><tbody>
         ${top.map((x, i) => { const href = wowheadHref(x);
-          return `<tr><td>${href ? `<a class="link" href="${href}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}${manualItem(x.key) ? ' <span class="dim small">(matched by hand)</span>' : ''}
+          return `<tr><td>${href ? `<a class="link" href="${href}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}${manualItem(x.key) ? ' <span class="dim small">(matched by hand)</span>' : x.food ? ` <span class="dim small">(priced as ${esc(x.food)}, the cheapest food with this bonus)</span>` : ''}
             ${!x.each && writeToken ? `<div class="row" style="margin-top:4px;"><input id="map_${i}" style="width:200px;padding:4px 8px;font-size:14px;" placeholder="${isWellFed(x.name) ? 'Which food? e.g. Spicy Smoothie' : 'Item name or Wowhead id'}" onkeydown="if(event.key==='Enter')setItemFor('${esc(x.key)}','map_${i}')"><button class="btn small ghost" onclick="setItemFor('${esc(x.key)}','map_${i}')">Match</button></div>` : ''}</td>
             <td class="num">${x.n}</td><td class="num dim">${x.users}</td>
             <td class="num dim">${x.each ? fmtGold(x.each) : '—'}</td><td class="num gold">${x.copper ? fmtGold(x.copper) : '—'}</td></tr>`; }).join('')}
@@ -1118,6 +1209,7 @@ function renderRaids() {
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card">
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
       <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button>
+      <button class="btn small ghost" ${repricing || reimporting ? 'disabled' : ''} onclick="repriceAll()" title="Price Well Fed as the cheapest matching food, Demonic Runes as Dark Runes, Blasted Lands buffs and Jujus from their quest items">Update prices</button>
       <button class="btn small ghost" ${benching || reimporting ? 'disabled' : ''} onclick="benchAll(false)" title="Fetch the world top-10 consumables for every spec and boss that doesn't have them yet">Fetch sweatiness benchmarks</button></span></div>` : ''}
     <div id="msg" class="msg"></div>
     <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Flags</th><th class="num" title="Average sweatiness of the raiders, vs the world's top 10 of their spec">Sweat</th><th class="num">Gold</th><th></th></tr></thead><tbody>
