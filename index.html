@@ -787,7 +787,7 @@ function renderAnalyze(keepMsg) {
       </div>
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
         ${rows.map(({ p, s }) => `<tr class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
-          <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>
+          <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td>${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${fmtGold(s.copper)}</td>`)(goldVsAvg(s.copper, rows.length ? total / rows.length : 0))}</tr>
           ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${expectationsHtml(r, normalizeName(p.name))}${sweatHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
       </tbody></table></div>
       ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
@@ -1010,6 +1010,13 @@ const sweatPct = x => x == null ? '—' : Math.round(100 * x) + '%';
 // Graded on a curve within each list: the list's best is full green, its worst red, and the rest run
 // through pale green → yellow → orange in between.
 const SWEAT_STOPS = ['#d0553a', '#e0903a', '#e8d44d', '#b5dc9a', '#3fbf6a'];
+// Gold vs the raid's average: half or less = red, average = yellow, 1.5× or more = green
+function goldVsAvg(copper, average) {
+  if (!average || copper == null) return { color: '', tip: '' };
+  const ratio = copper / average, t = Math.max(0, Math.min(1, (ratio - 0.5) / 1)), x = t * (SWEAT_STOPS.length - 1), i = Math.min(SWEAT_STOPS.length - 2, Math.floor(x)), f = x - i;
+  const [a, b] = [SWEAT_STOPS[i], SWEAT_STOPS[i + 1]].map(h => [1, 3, 5].map(j => parseInt(h.slice(j, j + 2), 16)));
+  return { color: '#' + a.map((c, j) => Math.round(c + (b[j] - c) * f).toString(16).padStart(2, '0')).join(''), tip: `${Math.round(100 * ratio)}% of the raid average (${fmtGold(average, true)})` };
+}
 function sweatScale(values) {
   const vs = values.filter(v => v != null), lo = Math.min(...vs), hi = Math.max(...vs);
   return v => {
@@ -1372,7 +1379,7 @@ function renderMember() {
       ${raids.slice(e.first).reverse().filter(r => e.raids.some(y => y.r.key === r.key)).map(r => { const x = e.raids.find(y => y.r.key === r.key);
         return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
-          <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>
+          <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td>${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${x ? fmtGold(x.s.copper) : ''}</td>`)(x ? goldVsAvg(x.s.copper, guildAvg[raids.indexOf(r)]) : {})}</tr>
           ${x && openMemberRaid.has(r.key) ? `<tr><td colspan="7">${expectationsHtml(r, e.key)}${sweatHtml(r, e.key)}</td></tr>` : ''}`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
