@@ -1253,17 +1253,24 @@ function memberStats(raids = filteredRaids(), { all = false } = {}) {
 }
 function setSort(col) { sortState = { col, dir: sortState.col === col ? -sortState.dir : (col === 'name' ? 1 : -1) }; render(); }
 
+let raidSort = (() => { try { return JSON.parse(localStorage.getItem('raidSort')) || { col: 'date', dir: -1 }; } catch (_) { return { col: 'date', dir: -1 }; } })();
+function setRaidSort(col) { raidSort = { col, dir: raidSort.col === col ? -raidSort.dir : (['raid', 'zone'].includes(col) ? 1 : -1) }; localStorage.setItem('raidSort', JSON.stringify(raidSort)); render(); }
 function renderRaids() {
-  const raids = filteredRaids().slice().reverse();
-  const raidSweat = r => avg(presentPlayers(r).map(([k]) => sweatRaid(r, k)?.score).filter(v => v != null)), swCol = sweatScale(raids.map(raidSweat));
+  const raidSweat = r => avg(presentPlayers(r).map(([k]) => sweatRaid(r, k)?.score).filter(v => v != null));
+  const raidGold = r => presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
+  const raidFlags = r => { const xs = presentPlayers(r).filter(([, p]) => knownClass(p.cls)).map(([k]) => expectations(r, k)); return xs.filter(x => flagLevel(x) === 'bad').length * 1000 + xs.filter(flagged).length; };
+  const val = { date: r => r.start, raid: r => r.title.toLowerCase(), size: r => r.size, raiders: r => presentPlayers(r).length, kills: r => r.kills, flags: r => r.bosses ? raidFlags(r) : -1, sweat: r => raidSweat(r) ?? -1, gold: raidGold };
+  const raids = filteredRaids().slice().sort((a, b) => { const x = val[raidSort.col](a), y = val[raidSort.col](b); return (x < y ? -1 : x > y ? 1 : 0) * raidSort.dir || b.start - a.start; });
+  const swCol = sweatScale(raids.map(raidSweat));
+  const th = (label, col, cls = '', title = '') => `<th class="sort ${cls}" onclick="setRaidSort('${col}')"${title ? ` title="${title}"` : ''}>${label}${raidSort.col === col ? (raidSort.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card">
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
       <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button>
       <button class="btn small ghost" ${repricing || reimporting ? 'disabled' : ''} onclick="repriceAll()" title="Price Well Fed as the cheapest matching food, Demonic Runes as Dark Runes, Blasted Lands buffs and Jujus from their quest items">Update prices</button>
       <button class="btn small ghost" ${benching || reimporting ? 'disabled' : ''} onclick="benchAll(false)" title="Fetch the world top-10 consumables for every spec and boss that doesn't have them yet">Fetch sweatiness benchmarks</button></span></div>` : ''}
     <div id="msg" class="msg"></div>
-    <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Flags</th><th class="num" title="Average sweatiness of the raiders, vs the world's top 10 of their spec">Sweat</th><th class="num">Gold</th><th></th></tr></thead><tbody>
-    ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0), sw = raidSweat(r);
+    <div class="scroll"><table><thead><tr>${th('Date', 'date')}${th('Raid', 'raid')}${th('Size', 'size')}${th('Raiders', 'raiders', 'num')}${th('Bosses killed', 'kills', 'num')}${th('Flags', 'flags', 'num')}${th('Sweat', 'sweat', 'num', "Average sweatiness of the raiders, vs the world's top 10 of their spec")}${th('Gold', 'gold', 'num')}<th></th></tr></thead><tbody>
+    ${raids.map(r => { const g = raidGold(r), sw = raidSweat(r);
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
         <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num">${r.bosses ? flagCounts(presentPlayers(r).filter(([, p]) => knownClass(p.cls)).map(([k]) => expectations(r, k))) : '<span class="dim small" title="Re-import to check expectations">?</span>'}</td><td class="num" style="color:${swCol(sw)}">${sweatPct(sw)}</td><td class="num gold">${fmtGold(g, true)}</td>
         <td class="num" style="white-space:nowrap;">${writeToken ? `<button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="event.stopPropagation();reimportOne('${r.key}')">Re-import</button>
