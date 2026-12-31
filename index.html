@@ -103,7 +103,7 @@
 let CF_WORKER_URL = '', KV_PREFIX = 'wf/', WCL_SITE = 'forever', WOWHEAD_BRANCH = 'forever';
 let AH = { region: 'us', set: 'B', faction: 'alliance' };   // US · Normal (PvE) · Alliance
 let writeToken = localStorage.getItem('writeToken') || '';
-let store = { raids: [], included: [], itemMap: {} }, loadedV = 0;
+let store = { raids: [], included: [], itemMap: {}, bench: {} }, loadedV = 0;
 let current = null;          // the raid on the Analyze page (saved or not)
 let view = 'analyze', sizeFilter = localStorage.getItem('sizeFilter') || 'all', memberKey = '';
 let sortState = { col: 'att', dir: -1 };
@@ -145,13 +145,13 @@ async function loadStore() {
   if (r.status === 404) return;
   if (!r.ok) throw new Error('Loading saved raids failed (HTTP ' + r.status + ')');
   const d = await r.json();
-  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [], itemMap: d.itemMap && typeof d.itemMap === 'object' ? d.itemMap : {} }; loadedV = d._v || 0;
+  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [], itemMap: d.itemMap && typeof d.itemMap === 'object' ? d.itemMap : {}, bench: d.bench && typeof d.bench === 'object' ? d.bench : {} }; loadedV = d._v || 0;
   store.raids.forEach(r => { r.key ||= r.code; });
 }
 async function saveStore() {
   const cur = await fetch(kvUrl(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
   if (cur && (cur._v || 0) > loadedV) throw new Error('Someone else saved since this page loaded — reload and try again.');
-  const body = { _v: loadedV + 1, raids: store.raids, included: store.included, itemMap: store.itemMap };
+  const body = { _v: loadedV + 1, raids: store.raids, included: store.included, itemMap: store.itemMap, bench: store.bench };
   const r = await fetch(kvUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Token': writeToken }, body: JSON.stringify(body) });
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error('Save failed: ' + (j.error || r.status)); }
   loadedV = body._v;
@@ -221,6 +221,26 @@ const DEFAULT_ITEM = { 17626: 13510, 17627: 13511, 17628: 13512, 17629: 13513, 1
   17540: 13455, 17543: 13457, 17548: 13459, 17549: 13461, 17544: 13456, 17546: 13458, 7233: 6049, 25661: 21023, 24799: 20452, 18192: 13928, 22730: 18254,
   17531: 13444, 17530: 13443, 17534: 13446, 16666: 12662, 27869: 20520, 13241: 10646, 19769: 15993,
   'we:2506': 18262, 'we:1643': 12404, 'we:1703': 12643, 'we:2628': 20749, 'we:2629': 20748, 'we:2627': 20750, 'we:2625': 20747, 'we:2685': 23123, 'we:2684': 23122, 'we:25': 3824, 'we:26': 3829 };
+
+// What one player had at a boss pull, from Warcraft Logs' CombatantInfo snapshot. Shared by the raid
+// reader and the world top-10 benchmark. cb = every consumable buff up at the pull (by name).
+function ciSnap(e, nameOf, isConsumable) {
+  const wo = (e.gear || []).filter(gr => gr?.temporaryEnchant).map(gr => gr.temporaryEnchant);
+  const fl = { f: 0, e: 0, d: 0, w: wo.length ? 1 : 0, cat: 0, x: [], wo, fn: '', cb: [], pre: [] };
+  for (const au of e.auras || []) {
+    const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
+    const an = KNOWN_BUFFS[aid] || au.name || nameOf(aid) || '';
+    if (isFlaskBuff(aid, an)) { fl.f = 1; fl.fn = an; } else if (isElixirBuff(aid, an)) fl.e++;
+    if (!isFlaskBuff(aid, an) && (isElixirBuff(aid, an) || /juju|firewater|troll's blood/i.test(an))) fl.x.push(an);
+    if (/^(arcane intellect|arcane brilliance)$/i.test(an)) fl.ai = 1;
+    if (/^(divine spirit|prayer of spirit)$/i.test(an)) fl.ds = 1;
+    if (isFoodBuff(aid, an)) fl.d = 1;
+    if (/^cat form$/i.test(an)) fl.cat = 1;
+    if (isConsumable(aid, an)) { fl.cb.push(an); if (isPotionName(an)) fl.pre.push(an); }
+  }
+  fl.cb = [...new Set(fl.cb)];
+  return fl;
+}
 
 // One log can hold several raids (e.g. Onyxia then Barrow Deeps) plus non-raid stretches
 // (a dungeon, a city, world content). Every fight, trash included, knows its zone, so the log
@@ -326,19 +346,11 @@ async function readReport({ code, site }, progress) {
     const span = new Map();
     for (const e of ci) {
       const x = bossFights.find(y => y.f.id === e.fight), p = x && P(x.g, e.sourceID); if (!p) continue;
-      const wo = (e.gear || []).filter(gr => gr?.temporaryEnchant).map(gr => gr.temporaryEnchant);
-      const fl = { f: 0, e: 0, d: 0, w: wo.length ? 1 : 0, cat: 0, x: [], wo, fn: '' };
+      for (const au of e.auras || []) { const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid != null && au.name && !abil.has(aid)) abil.set(aid, au.name); }
+      const fl = ciSnap(e, id => abil.get(id), id => consumableBuff(id));
       snaps.set(e.fight + ':' + e.sourceID, fl);
       for (const au of e.auras || []) {
         const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
-        if (au.name && !abil.has(aid)) abil.set(aid, au.name);
-        const an = au.name || abil.get(aid) || KNOWN_BUFFS[aid] || '';
-        if (isFlaskBuff(aid, an)) { fl.f = 1; fl.fn = an; } else if (isElixirBuff(aid, an)) fl.e++;
-        if (!isFlaskBuff(aid, an) && (isElixirBuff(aid, an) || /juju|firewater|troll's blood/i.test(an))) fl.x.push(an);
-        if (/^(arcane intellect|arcane brilliance)$/i.test(an)) fl.ai = 1;
-        if (/^(divine spirit|prayer of spirit)$/i.test(an)) fl.ds = 1;
-        if (isFoodBuff(aid, an)) fl.d = 1;
-        if (/^cat form$/i.test(an)) fl.cat = 1;
         if (!consumableBuff(aid)) continue;
         const k = e.sourceID + ':' + aid;
         (x.g.obs.get(k) || x.g.obs.set(k, []).get(k)).push({ t: x.f.startTime, kind: 'snap' }); det(x.g, k).snap++;
@@ -350,6 +362,16 @@ async function readReport({ code, site }, progress) {
         x.g.names[id] = TEMP_ENCHANTS[gear.temporaryEnchant] || `Weapon enhancement ${gear.temporaryEnchant}`;
       });
     }
+    // Specs and roles (for the sweatiness benchmark), from Warcraft Logs' player details
+    try {
+      const pd = (await wcl(`query($c:String!,$f:[Int]){ reportData{ report(code:$c){ playerDetails(fightIDs:$f) } } }`,
+        { c: code, f: bossFights.map(x => x.f.id) }, site)).reportData.report.playerDetails;
+      const det2 = pd?.data?.playerDetails || pd?.playerDetails || {};
+      for (const [role, list] of [['tank', det2.tanks], ['healer', det2.healers], ['dps', det2.dps]]) for (const d of list || []) {
+        const spec = d.specs?.[0]?.spec || (typeof d.specs?.[0] === 'string' ? d.specs[0] : '') || String(d.icon || '').split('-')[1] || '';
+        for (const g of segs) { const p = g.players[normalizeName(baseName(d.name))]; if (p && spec && !p.spec) { p.spec = spec; p.role = role; } }
+      }
+    } catch (_) { /* specs are optional */ }
     for (const [k, [a, b]] of span) { const [si, pk, id] = k.split('|'); const p = segs[+si].players[pk]; p.u[id] = (p.u[id] || 0) + Math.max(1, Math.ceil((b - a) / 1800e3)); }
   }
 
@@ -411,7 +433,8 @@ async function readReport({ code, site }, progress) {
       const pp = {};
       for (const id of f.friendlyPlayers) {
         const sn = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn || !a) continue;
-        pp[normalizeName(baseName(a.name))] = { ...sn, p: pots.get(f.id)?.has(id) ? 1 : 0, pn: [...(potNames.get(f.id + ':' + id) || [])] };
+        const pn = [...new Set([...(potNames.get(f.id + ':' + id) || []), ...(sn.pre || [])])]; const { pre, ...rest } = sn; void pre;
+        pp[normalizeName(baseName(a.name))] = { ...rest, p: pn.length ? 1 : 0, pn };
       }
       return { e: f.encounterID, n: f.name, k: f.kill ? 1 : 0, p: pp };
     });
@@ -554,8 +577,12 @@ async function saveRaids(list) {
   }
   store.raids.sort((a, b) => a.start - b.start);
   setMsg('Saving…', 'busy');
-  try { await saveStore(); setMsg(`Saved ✓ — ${list.length > 1 ? `${list.length} raids now count` : 'it now counts'} toward attendance and history.`, 'ok'); renderAnalyze(true); }
-  catch (e) { setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
+  try { await saveStore(); }
+  catch (e) { setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); return; }
+  const done = `Saved ✓ — ${list.length > 1 ? `${list.length} raids now count` : 'it now counts'} toward attendance and history.`;
+  try { if (await fillBench(list, false, t => setMsg(`${done} ${esc(t)}`, 'busy'))) await saveStore(); setMsg(done, 'ok'); }
+  catch (e) { setMsg(`${done} Sweatiness benchmarks couldn't be fetched: ${esc(e.message)}`, 'err'); }
+  renderAnalyze(true);
 }
 const saveCurrent = () => saveRaids([current]);
 const saveAll = () => saveRaids(results);
@@ -629,7 +656,7 @@ function renderAnalyze(keepMsg) {
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
         ${rows.map(({ p, s }) => `<tr class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
           <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>
-          ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${expectationsHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
+          ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${sweatHtml(r, normalizeName(p.name))}${expectationsHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
       </tbody></table></div>
       ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
       <h2>Raid totals by consumable</h2>
@@ -745,6 +772,147 @@ function elixirQuality(names, sn) {
   }
   return { count: items.length - wasted.length, wasted, lower };
 }
+// ── Sweatiness meter ──
+// A raider's consumables at each boss pull, scored against what the world's top 10 parses of their
+// class+spec used on that boss (Warcraft Logs rankings, same raid size). A "slot" is one thing to have:
+// a flask, food, a weapon oil/stone, one elixir stat (agility, +2% crit, spell power…), an extra buff
+// (Gift of Arthas, Rumsey Rum…), or a potion family (Frenzy, Mana, Fire Protection, runes…).
+// The benchmark is every slot at least half the top 10 used. Credit per slot: 1 for the same or a
+// better tier, ½ for a lower tier, 0 for none. Score = credit ÷ benchmark slots (100% = everything).
+// Benchmarks are fetched by an officer, cached in the saved data (store.bench) and never move after.
+const SLOT_LABEL = { flask: 'Flask', food: 'Food', weapon: 'Weapon oil/stone', 'el:sp': 'Spell power elixir', 'el:agi': 'Agility elixir', 'el:str': 'Strength elixir',
+  'el:int': 'Intellect elixir', 'el:spi': 'Spirit elixir', 'el:crit': '+2% crit elixir', 'el:heal': 'Healing elixir', 'el:hp': 'Health elixir', 'el:armor': 'Armor elixir',
+  'el:mp5': 'Mana regen elixir', 'el:hp5': "Troll's Blood", 'el:ap': 'Attack power (Juju Might / firewater)', 'el:sta': 'Stamina elixir', 'el:holy': 'Holy power elixir',
+  'el:shadow': 'Shadow power elixir', 'el:nature': 'Nature power elixir', 'el:frost': 'Frost power elixir', 'el:fire': 'Fire power elixir', 'pot:rune': 'Dark/Demonic Rune' };
+const POT_TIER = { minor: 1, lesser: 2, '': 3, greater: 4, superior: 5, major: 6, mighty: 6 };
+const isBuffConsumable = (id, n) => !!KNOWN_BUFFS[id] || (BUFF_NAME.test(n || '') && !NOT_CONSUMABLE.test(n || ''));
+function potSlot(n) {
+  if (/\brune\b/i.test(n)) return ['pot:rune', 1];
+  if (/^restore mana$/i.test(n)) return ['pot:mana potion', 3];
+  const m = String(n).toLowerCase().match(/^(minor |lesser |greater |superior |major |mighty )?(.+)$/);
+  return ['pot:' + m[2].trim(), POT_TIER[(m[1] || '').trim()] ?? 3];
+}
+// snapshot → { slot: { v: tier value (bigger = better), name } }
+function consumeSlots(sn) {
+  const out = {}, put = (k, v, name) => { if (!out[k] || v > out[k].v) out[k] = { v, name }; };
+  if (sn.f) put('flask', 1, sn.fn || 'Flask');
+  if (sn.d) put('food', 1, 'Well Fed');
+  for (const id of sn.wo || []) { const wn = TEMP_ENCHANTS[id] || `Weapon enhancement ${id}`; put('weapon', WEAPON_BETTER.some(([re]) => re.test(wn)) ? 1 : 2, wn); }
+  const xs = new Set(sn.x || []);
+  for (const n of xs) { const g = ELIXIRS[elixirKey(n)]; if (g) for (const [grp, v] of Object.entries(g)) put('el:' + grp, v, n); else put('el:?' + elixirKey(n), 1, n); }
+  for (const n of sn.cb || []) {
+    if (xs.has(n) || isFlaskBuff(0, n) || isFoodBuff(0, n) || isPotionName(n) || /protection$|^drink$|^food$/i.test(n)) continue;
+    put('b:' + n.toLowerCase(), 1, n);
+  }
+  for (const n of sn.pn || []) { const [k, v] = potSlot(n); put(k, v, n); }
+  return out;
+}
+const slotLabel = (k, name) => SLOT_LABEL[k] || (k.startsWith('pot:') ? name || k.slice(4) : name || k.replace(/^\w+:\??/, ''));
+const benchKey = (e, cls, spec, size) => `${e}|${cls}|${spec}|${size}`;
+// Top-10 consensus from the players' slots
+function consensus(list) {
+  const n = list.length, slots = {}, names = {};
+  const tally = {};
+  for (const sl of list) for (const [k, x] of Object.entries(sl)) (tally[k] ||= []).push(x);
+  for (const [k, xs] of Object.entries(tally)) {
+    if (xs.length * 2 < n) continue;
+    xs.sort((a, b) => b.v - a.v);
+    slots[k] = xs[Math.floor((xs.length - 1) / 2)].v;   // the median tier among the players who used it
+    const cnt = {}; for (const x of xs) cnt[x.name] = (cnt[x.name] || 0) + 1;
+    names[k] = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
+  }
+  return { slots, names, n };
+}
+// One boss pull → { score 0..1, got: [{label, credit, want, have}] } or null when there is no benchmark
+function sweatFor(raid, b, pk) {
+  const p = raid.players?.[pk], sn = b.p?.[pk];
+  if (!p?.spec || !sn) return null;
+  const bm = store.bench[benchKey(b.e, p.cls, p.spec, raid.size)];
+  if (!bm || !bm.slots || !Object.keys(bm.slots).length) return null;
+  const mine = consumeSlots(sn), got = [];
+  let sum = 0;
+  for (const [k, want] of Object.entries(bm.slots)) {
+    const have = mine[k], credit = !have ? 0 : have.v >= want ? 1 : 0.5;
+    sum += credit; got.push({ label: slotLabel(k, bm.names?.[k]), top: bm.names?.[k] || '', credit, have: have?.name || '' });
+  }
+  return { score: sum / got.length, got, n: bm.n, boss: b.n };
+}
+// A raid → average over its bosses that have a benchmark
+function sweatRaid(raid, pk) {
+  const per = (raid.bosses || []).map(b => sweatFor(raid, b, pk)).filter(Boolean);
+  return per.length ? { score: avg(per.map(x => x.score)), per } : null;
+}
+const sweatPct = x => x == null ? '—' : Math.round(100 * x) + '%';
+function sweatColor(v) { return v == null ? 'var(--dim)' : v >= 0.9 ? 'var(--green)' : v >= 0.7 ? 'var(--gold-light)' : 'var(--orange)'; }
+function sweatHtml(r, pk) {
+  const s = sweatRaid(r, pk), p = r.players?.[pk];
+  if (!s) return p && !p.spec ? '<div class="dim small" style="margin-bottom:8px;">Sweatiness: no spec for this raider (re-import the raid).</div>' : '';
+  return `<div style="margin-bottom:10px;"><b>Sweatiness ${sweatPct(s.score)}</b> <span class="dim small">vs the world's top ${p.spec} ${p.cls}s on each boss</span>
+    <table class="exp-list"><tbody>${s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${sweatColor(x.score)}">${sweatPct(x.score)}</td>
+      <td class="small">${x.got.filter(g => g.credit < 1).map(g => `<div style="color:var(--orange)">${g.credit ? 'lower tier' : 'missing'}: ${esc(g.label)}${g.top && g.top !== g.label ? ` <span class="dim">(top used ${esc(g.top)}${g.have ? `, you ${esc(g.have)}` : ''})</span>` : g.have ? ` <span class="dim">(you ${esc(g.have)})</span>` : ''}</div>`).join('') || '<span style="color:var(--green)">everything the top players used ✓</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+// Fetching a benchmark (officers: the Worker only relays rankings lookups for the write token)
+async function topParses(e, cls, spec, size, metric, site) {
+  const q = sized => `query($e:Int!,$c:String!,$s:String!,$m:CharacterRankingMetricType${sized ? ',$z:Int' : ''}){ worldData{ encounter(id:$e){ characterRankings(className:$c, specName:$s, metric:$m${sized ? ', size:$z' : ''}, page:1) } } }`;
+  let d;
+  try { d = await wcl(q(true), { e, c: cls, s: spec, m: metric, z: size }, site); }
+  catch (_) { d = await wcl(q(false), { e, c: cls, s: spec, m: metric }, site); }
+  const rk = d.worldData?.encounter?.characterRankings;
+  return (rk?.rankings || []).filter(x => x.report?.code).slice(0, 10);
+}
+async function benchSnap(entry, site) {
+  const { code, fightID } = entry.report;
+  const d = (await wcl(`query($c:String!,$f:[Int],$x:String){ reportData{ report(code:$c){
+      masterData{ actors(type:"Player"){ id name } abilities{ gameID name } }
+      ci: events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:200){ data }
+      casts: events(dataType:Casts, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000, filterExpression:$x){ data } } } }`,
+    { c: code, f: [fightID], x: `source.name = "${String(entry.name).replace(/"/g, '')}" and type = "cast"` }, site)).reportData.report;
+  const actor = d.masterData.actors.find(a => baseName(a.name) === baseName(entry.name)); if (!actor) return null;
+  const abil = new Map((d.masterData.abilities || []).map(a => [a.gameID, a.name]));
+  const e = d.ci.data.find(x => x.sourceID === actor.id); if (!e) return null;
+  const sn = ciSnap(e, id => abil.get(id), (id, n) => isBuffConsumable(id, n));
+  const pn = new Set(sn.pre);
+  for (const c of d.casts.data) { const n = KNOWN_CASTS[c.abilityGameID] || KNOWN_BUFFS[c.abilityGameID] || abil.get(c.abilityGameID) || ''; if (isPotionName(n)) pn.add(n); }
+  sn.pn = [...pn];
+  return consumeSlots(sn);
+}
+async function buildBench(e, cls, spec, size, role, site, progress) {
+  const top = await topParses(e, cls, spec, size, role === 'healer' ? 'hps' : 'dps', site);
+  const list = [];
+  await pool(top, 3, async t => { try { const sl = await benchSnap(t, site); if (sl) list.push(sl); } catch (_) { /* skip a private or broken log */ } progress?.(); });
+  if (list.length < 3) return { slots: {}, names: {}, n: list.length, at: new Date().toISOString(), none: true };
+  return { ...consensus(list), at: new Date().toISOString() };
+}
+// Every class+spec+boss+size in these raids that has no benchmark yet (refresh = fetch again)
+function benchNeeded(raids, refresh) {
+  const need = new Map();
+  for (const r of raids) for (const b of r.bosses || []) for (const pk of Object.keys(b.p || {})) {
+    const p = r.players[pk]; if (!p?.spec || !knownClass(p.cls) || !present(p)) continue;
+    const k = benchKey(b.e, p.cls, p.spec, r.size);
+    if ((refresh || !store.bench[k]) && !need.has(k)) need.set(k, { e: b.e, cls: p.cls, spec: p.spec, size: r.size, role: p.role, site: r.site || WCL_SITE, boss: b.n });
+  }
+  return [...need.entries()];
+}
+async function fillBench(raids, refresh, progress) {
+  const need = benchNeeded(raids, refresh); let done = 0;
+  for (const [k, x] of need) {
+    progress(`Sweatiness: top ${x.spec} ${x.cls}s on ${x.boss} (${++done}/${need.length})…`);
+    try { store.bench[k] = await buildBench(x.e, x.cls, x.spec, x.size, x.role, x.site); } catch (err) { if (/refused|Officers|token/i.test(err.message)) throw err; }
+  }
+  return need.length;
+}
+let benching = false;
+async function benchAll(refresh) {
+  if (!writeToken || benching) return;
+  const raids = filteredRaids(), n = benchNeeded(raids, refresh).length;
+  if (!n) return setMsg('Every saved raid already has its sweatiness benchmarks.', 'ok');
+  if (!confirm(`${refresh ? 'Re-fetch' : 'Fetch'} ${n} benchmark${n === 1 ? '' : 's'} (top 10 of a spec on a boss)? Each one reads about 10 logs, so this can take a while.`)) return;
+  benching = true; render();
+  try { await fillBench(raids, refresh, t => setMsg(esc(t), 'busy')); await saveStore(); benching = false; render(); setMsg(`Sweatiness benchmarks saved (${n}).`, 'ok'); }
+  catch (e) { benching = false; render(); setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
+}
+
 // ── Raid expectations ──
 // Checked at each boss's checked pull (its kill, else its longest attempt), from the buff snapshot
 // Warcraft Logs takes at the pull, plus potions/runes used in the fight.
@@ -850,6 +1018,8 @@ function memberStats(raids = filteredRaids(), { all = false } = {}) {
     e.gold = avg(e.raids.map(x => x.s.copper)); e.total = e.raids.reduce((a, x) => a + x.s.copper, 0);
     e.uses = avg(e.raids.map(x => x.s.count)); e.last = e.raids[e.raids.length - 1].r.date;
     e.flags = e.raids.filter(x => flagged(expectations(x.r, e.key))).length;
+    for (const x of e.raids) x.sw = sweatRaid(x.r, e.key)?.score ?? null;
+    e.sweat = avg(e.raids.map(x => x.sw).filter(v => v != null));
   }
   return [...m.values()];
 }
@@ -859,15 +1029,16 @@ function renderRaids() {
   const raids = filteredRaids().slice().reverse();
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card">
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
-      <button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button></div>` : ''}
+      <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button>
+      <button class="btn small ghost" ${benching || reimporting ? 'disabled' : ''} onclick="benchAll(false)" title="Fetch the world top-10 consumables for every spec and boss that doesn't have them yet">Fetch sweatiness benchmarks</button></span></div>` : ''}
     <div id="msg" class="msg"></div>
-    <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Flags</th><th class="num">Gold</th><th></th></tr></thead><tbody>
-    ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
+    <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Flags</th><th class="num" title="Average sweatiness of the raiders, vs the world's top 10 of their spec">Sweat</th><th class="num">Gold</th><th></th></tr></thead><tbody>
+    ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0), sw = avg(presentPlayers(r).map(([k]) => sweatRaid(r, k)?.score).filter(v => v != null));
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
-        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num">${r.bosses ? (n => n ? `<span style="color:var(--orange)" title="Raiders who didn't meet expectations">⚠ ${n}</span>` : '<span class="dim">—</span>')(presentPlayers(r).filter(([k, p]) => knownClass(p.cls) && flagged(expectations(r, k))).length) : '<span class="dim small" title="Re-import to check expectations">?</span>'}</td><td class="num gold">${fmtGold(g, true)}</td>
+        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num">${r.bosses ? (n => n ? `<span style="color:var(--orange)" title="Raiders who didn't meet expectations">⚠ ${n}</span>` : '<span class="dim">—</span>')(presentPlayers(r).filter(([k, p]) => knownClass(p.cls) && flagged(expectations(r, k))).length) : '<span class="dim small" title="Re-import to check expectations">?</span>'}</td><td class="num" style="color:${sweatColor(sw)}">${sweatPct(sw)}</td><td class="num gold">${fmtGold(g, true)}</td>
         <td class="num" style="white-space:nowrap;">${writeToken ? `<button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="event.stopPropagation();reimportOne('${r.key}')">Re-import</button>
           <button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
-      || '<tr><td colspan="8" class="dim">No saved raids yet.</td></tr>'}
+      || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div></div>`;
 }
 // ── Re-import: read a saved raid's log again with today's rules ──
@@ -899,6 +1070,7 @@ async function reimportOne(key) {
   const r = store.raids.find(x => x.key === key);
   try {
     const n = await reimportRaid(key, t => setMsg(`${esc(r.title)}: ${t}`, 'busy'));
+    await fillBench(store.raids.filter(x => x.code === r.code), false, t => setMsg(`${esc(r.title)}: ${esc(t)}`, 'busy')).catch(() => {});
     await saveStore();
     reimporting = false; render(); setMsg(`Re-imported ${esc(r.title)}${n > 1 ? ` (now ${n} separate raids)` : ''}.`, 'ok');
   } catch (e) { reimporting = false; render(); setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
@@ -915,6 +1087,7 @@ async function reimportAll() {
     catch (e) { failed.push(`${r.title}: ${e.message}`); }
   }
   try { await saveStore(); } catch (e) { failed.push('Saving: ' + e.message); await loadStore().catch(() => {}); }
+  try { if (await fillBench(filteredRaids(), false, t => setMsg(esc(t), 'busy'))) await saveStore(); } catch (e) { failed.push('Sweatiness benchmarks: ' + e.message); }
   reimporting = false; render();
   setMsg(`Re-imported ${done} of ${list.length} raids.${failed.length ? ' Problems: ' + failed.map(esc).join(' · ') : ''}`, failed.length ? 'err' : 'ok');
 }
@@ -922,20 +1095,21 @@ function openSaved(key) { const r = store.raids.find(x => x.key === key); curren
 
 function renderMembers() {
   const stats = memberStats();
-  const val = { flags: e => e.flags, name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, last: e => e.last };
+  const val = { flags: e => e.flags, name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, sweat: e => e.sweat ?? -1, last: e => e.last };
   stats.sort((a, b) => { const x = val[sortState.col](a), y = val[sortState.col](b); return (x < y ? -1 : x > y ? 1 : 0) * sortState.dir || a.name.localeCompare(b.name); });
   const th = (label, col, cls = '') => `<th class="sort ${cls}" onclick="setSort('${col}')">${label}${sortState.col === col ? (sortState.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
   const raids = filteredRaids(), counts = logCounts();
   const hidden = memberStats(raids, { all: true }).filter(e => !listedSet().has(e.key)).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
-      ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}${th('Flags', 'flags', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
+      ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}${th('Flags', 'flags', 'num')}${th('Sweat', 'sweat', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
     ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
       const manual = store.included.includes(e.key) && !((counts.get(e.key)?.size || 0) >= 2 && knownClass(e.cls));
       return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}${manual ? ` · added by hand${writeToken ? ` <a class="link" onclick="event.stopPropagation();toggleInclude('${e.key}')" title="Hide again until they're in a 2nd log">✕</a>` : ''}` : ''}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td><td class="num" title="Raids where they didn't meet expectations (not counting dismissed flags)">${e.flags ? `<span style="color:var(--orange)">⚠ ${e.flags}</span>` : '<span class="dim">—</span>'}</td>
+        <td class="num" style="color:${sweatColor(e.sweat)}" title="vs the world's top 10 of their spec">${sweatPct(e.sweat)}</td>
         <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
-        <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="8" class="dim">No saved raids yet.</td></tr>'}
+        <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>
   ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Hidden raiders (${hidden.length}) — not in Members, Compare or guild averages</summary>
     <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
@@ -960,15 +1134,24 @@ function renderMember() {
         <div class="tile"><label>Avg gold / raid</label><div class="v">${fmtGold(e.gold, true)}</div><div class="dim small">guild ${fmtGold(avg(memberStats(raids).map(x => x.gold).filter(v => v != null)), true)}</div></div>
         <div class="tile"><label>Total spent</label><div class="v">${fmtGold(e.total, true)}</div></div>
         <div class="tile"><label>Avg consumables</label><div class="v">${e.uses.toFixed(1)}</div><div class="dim small">per raid</div></div>
+        <div class="tile" title="Consumables at each boss pull vs what the world's top 10 of their spec used on that boss. 100% = everything they used."><label>Sweatiness</label><div class="v" style="color:${sweatColor(e.sweat)}">${sweatPct(e.sweat)}</div><div class="dim small">vs world top 10</div></div>
       </div>
+      <h2>Sweatiness vs the world's top 10 of their spec</h2>
+      ${e.raids.some(x => x.sw != null) ? '<div class="chart-box"><canvas id="cSweat"></canvas></div>' : `<div class="dim small">No benchmarks yet — ${writeToken ? 'use “Fetch sweatiness benchmarks” on Saved raids (re-import older raids first so their specs are known).' : 'an officer needs to fetch them.'}</div>`}
       <h2>Gold per raid vs guild average</h2><div class="chart-box"><canvas id="cMember"></canvas></div>
     </div>
-    <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
+    <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th class="num">Sweat</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.key === r.key);
         return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.key}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
+          <td class="num" style="color:${sweatColor(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
           <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
+  const sw = e.raids.filter(x => x.sw != null);
+  if (sw.length) drawChart('cSweat', { type: 'line', data: { labels: sw.map(x => fmtShort(x.r.date) + ' · ' + x.r.zone), datasets: [
+      { label: e.name, data: sw.map(x => Math.round(100 * x.sw)), borderColor: CLASS_COLORS[e.cls] || '#c9a84c', backgroundColor: CLASS_COLORS[e.cls] || '#c9a84c', tension: 0.25, pointRadius: 4 },
+      { label: 'World top 10', data: sw.map(() => 100), borderColor: '#8a8f96', borderDash: [5, 4], pointRadius: 0 }] },
+    options: chartOpts({ y: 'att' }, ctx => ctx.datasetIndex ? 'World top 10: 100%' : `${e.name}: ${ctx.parsed.y}%`) });
   const pts = raids.map((r, i) => { const x = e.raids.find(y => y.r.key === r.key); return i < e.first ? null : x ? x.s.copper / 10000 : 0; });
   drawChart('cMember', {
     type: 'bar',
@@ -981,7 +1164,7 @@ function renderMember() {
 
 // Compare: leaderboard + over time
 let cmp = { metric: 'gold', trend: 'gold', picked: null };
-const METRICS = { gold: ['Avg gold / raid', e => e.gold == null ? null : e.gold / 10000, 'g'], att: ['Attendance %', e => e.att, '%'], attended: ['Raids attended', e => e.attended, ''], uses: ['Avg consumables / raid', e => e.uses, ''] };
+const METRICS = { gold: ['Avg gold / raid', e => e.gold == null ? null : e.gold / 10000, 'g'], att: ['Attendance %', e => e.att, '%'], attended: ['Raids attended', e => e.attended, ''], uses: ['Avg consumables / raid', e => e.uses, ''], sweat: ['Sweatiness %', e => e.sweat == null ? null : 100 * e.sweat, '%'] };
 function renderCompare() {
   const raids = filteredRaids(), stats = memberStats(raids);
   if (!cmp.picked) cmp.picked = stats.sort((a, b) => b.attended - a.attended).slice(0, 5).map(e => e.key);
@@ -992,7 +1175,7 @@ function renderCompare() {
       <select onchange="cmp.metric=this.value;render()">${Object.entries(METRICS).map(([k, [l]]) => `<option value="${k}" ${cmp.metric === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="chart-box" style="height:${Math.max(220, board.length * 24 + 40)}px;"><canvas id="cBoard"></canvas></div></div>
     <div class="card"><div class="row" style="justify-content:space-between;"><h2 style="margin:0;">Over time</h2>
-      <select onchange="cmp.trend=this.value;render()"><option value="gold" ${cmp.trend === 'gold' ? 'selected' : ''}>Gold per raid</option><option value="att" ${cmp.trend === 'att' ? 'selected' : ''}>Attendance % (running)</option><option value="uses" ${cmp.trend === 'uses' ? 'selected' : ''}>Consumables per raid</option></select></div>
+      <select onchange="cmp.trend=this.value;render()"><option value="gold" ${cmp.trend === 'gold' ? 'selected' : ''}>Gold per raid</option><option value="att" ${cmp.trend === 'att' ? 'selected' : ''}>Attendance % (running)</option><option value="uses" ${cmp.trend === 'uses' ? 'selected' : ''}>Consumables per raid</option><option value="sweat" ${cmp.trend === 'sweat' ? 'selected' : ''}>Sweatiness %</option></select></div>
       <div class="pick">${stats.sort((a, b) => a.name.localeCompare(b.name)).map(e => `<label class="${cmp.picked.includes(e.key) ? 'on' : ''}" style="color:${CLASS_COLORS[e.cls] || 'var(--text)'}"><input type="checkbox" ${cmp.picked.includes(e.key) ? 'checked' : ''} onchange="togglePick('${e.key}')">${esc(e.name)}</label>`).join('')}</div>
       <div class="chart-box"><canvas id="cTrend"></canvas></div>
       <div class="note">Pick members to compare. Gaps are raids they missed.</div></div>`;
@@ -1007,13 +1190,13 @@ function renderCompare() {
         const x = e.raids.find(y => y.r.key === r.key);
         if (cmp.trend === 'att') { const n = e.raids.filter(y => y.i <= i).length; return 100 * n / (i - e.first + 1); }
         if (!x) return null;
-        return cmp.trend === 'gold' ? x.s.copper / 10000 : x.s.count;
+        return cmp.trend === 'gold' ? x.s.copper / 10000 : cmp.trend === 'sweat' ? (x.sw == null ? null : Math.round(100 * x.sw)) : x.s.count;
       }) })) },
     options: chartOpts({ y: cmp.trend }, ctx => `${ctx.dataset.label}: ${fmtMetric(cmp.trend, ctx.parsed.y)}`) });
 }
 function togglePick(k) { cmp.picked = cmp.picked.includes(k) ? cmp.picked.filter(x => x !== k) : [...cmp.picked, k]; render(); }
-const fmtMetric = (m, v) => m === 'gold' ? v.toFixed(1) + 'g' : m === 'att' ? Math.round(v) + '%' : (Math.round(v * 10) / 10).toString();
-const axis = m => ({ beginAtZero: true, max: m === 'att' ? 100 : undefined, ticks: { color: '#8a8f96', callback: v => m === 'gold' ? v + 'g' : m === 'att' ? v + '%' : v }, grid: { color: 'rgba(255,255,255,0.06)' } });
+const fmtMetric = (m, v) => m === 'gold' ? v.toFixed(1) + 'g' : m === 'att' || m === 'sweat' ? Math.round(v) + '%' : (Math.round(v * 10) / 10).toString();
+const axis = m => ({ beginAtZero: true, max: m === 'att' || m === 'sweat' ? 100 : undefined, ticks: { color: '#8a8f96', callback: v => m === 'gold' ? v + 'g' : m === 'att' || m === 'sweat' ? v + '%' : v }, grid: { color: 'rgba(255,255,255,0.06)' } });
 function chartOpts({ y }, label) {
   return { responsive: true, maintainAspectRatio: false, animation: false,
     plugins: { legend: { labels: { color: '#d9d4c7' } }, tooltip: { callbacks: { label } } },
