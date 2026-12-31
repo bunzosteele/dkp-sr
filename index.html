@@ -596,7 +596,29 @@ async function priceDerived(raid) {
     let it = raid.items[k]; if (!it) { it = await itemByName(rec.item).catch(() => 0); if (!it) continue; raid.items[k] = it; }
     raid.prices[it] = c; n++;
   }
+  raid.derivedV = DERIVED_V;
   return n;
+}
+// Raids priced before the current derived-price rules get them automatically: shown at once to anyone
+// who opens them, and saved by the first officer whose page loads (no button needed).
+const DERIVED_V = 2;
+const needsDerived = r => r.derivedV !== DERIVED_V;
+async function derivedForView(list) {
+  const todo = list.filter(needsDerived); if (!todo.length) return;
+  for (const r of todo) await priceDerived(r).catch(() => {});
+  if (view === 'analyze' && todo.includes(current)) renderAnalyze(true);
+}
+let autoRepricing = false;
+async function autoReprice() {
+  if (!writeToken || autoRepricing || !store.raids.some(needsDerived)) return;
+  autoRepricing = true;
+  try {
+    for (const r of store.raids.filter(needsDerived)) await priceDerived(r);
+    await saveStore();
+    if (current) { const s2 = store.raids.find(r => r.key === current.key); if (s2) { current.items = { ...s2.items }; current.prices = { ...s2.prices }; current.wf = { ...(s2.wf || {}) }; current.names = { ...s2.names }; current.derivedV = s2.derivedV; } }
+    render();
+  } catch (e) { console.warn('Automatic price update failed:', e); setMsg(`Couldn't update saved prices automatically: ${esc(e.message)} — try “Update prices” on Saved raids.`, 'err'); }
+  autoRepricing = false;
 }
 let repricing = false;
 async function repriceAll() {
@@ -1290,7 +1312,7 @@ async function reimportAll() {
   reimporting = false; render();
   setMsg(`Re-imported ${done} of ${list.length} raids.${failed.length ? ' Problems: ' + failed.map(esc).join(' · ') : ''}`, failed.length ? 'err' : 'ok');
 }
-function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; history.replaceState(null, '', '#log=' + r.code); view = 'analyze'; render(); }
+function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; history.replaceState(null, '', '#log=' + r.code); view = 'analyze'; render(); derivedForView(results); }
 
 function renderMembers() {
   const stats = memberStats();
@@ -1438,6 +1460,7 @@ async function setToken(t) {
   }
   writeToken = t; t ? localStorage.setItem('writeToken', t) : localStorage.removeItem('writeToken');
   render();
+  autoReprice();
 }
 
 (async () => {
@@ -1459,8 +1482,9 @@ async function setToken(t) {
   render();
   try { await loadStore(); } catch (e) { setMsg(esc(e.message), 'err'); }
   if (h.startsWith('log=')) { const code = h.slice(4), saved = store.raids.filter(r => r.code === code);
-    if (saved.length) { results = saved.map(r => JSON.parse(JSON.stringify(r))); current = results[0]; } else { render(); $('link').value = code; return analyze(); } }
+    if (saved.length) { results = saved.map(r => JSON.parse(JSON.stringify(r))); current = results[0]; derivedForView(results); } else { render(); $('link').value = code; return analyze(); } }
   render();
+  autoReprice();
 })();
 </script>
 </body>
