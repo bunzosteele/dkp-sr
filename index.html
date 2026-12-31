@@ -214,14 +214,14 @@ function buffMinutes(id, name) {
   if (/elixir|mageblood|troll's blood|^(greater |lesser )?(strength|agility|intellect|firepower|frost power|shadow power|armor|defense|fortitude)$|r\.o\.i\.d\.s|lung juice|scorpok|cerebral cortex|gizzard gum/i.test(n)) return 60;
   return 0;
 }
-const KNOWN_CASTS = { 17531: 'Major Mana Potion', 17530: 'Superior Mana Potion', 17534: 'Major Healing Potion', 16666: 'Demonic Rune', 27869: 'Dark Rune', 13241: 'Goblin Sapper Charge', 19769: 'Thorium Grenade' };
+const KNOWN_CASTS = { 17531: 'Major Mana Potion', 17530: 'Superior Mana Potion', 11903: 'Greater Mana Potion', 17534: 'Major Healing Potion', 16666: 'Demonic Rune', 27869: 'Dark Rune', 13241: 'Goblin Sapper Charge', 19769: 'Thorium Grenade' };
 const TEMP_ENCHANTS = { 2506: 'Elemental Sharpening Stone', 1643: 'Dense Sharpening Stone', 1703: 'Dense Weightstone', 483: 'Solid Sharpening Stone', 2628: 'Brilliant Wizard Oil',
   2629: 'Brilliant Mana Oil', 2627: 'Wizard Oil', 2625: 'Lesser Mana Oil', 2626: 'Lesser Wizard Oil', 2623: 'Minor Wizard Oil', 2624: 'Minor Mana Oil', 2685: 'Blessed Wizard Oil', 2684: 'Consecrated Sharpening Stone', 25: 'Shadow Oil', 26: 'Frost Oil' };
 const DEFAULT_ITEM = { 17626: 13510, 17627: 13511, 17628: 13512, 17629: 13513, 17538: 13452, 11405: 9206, 17539: 13454, 11390: 9155, 11474: 9264, 26276: 21546, 7844: 6373,
   21920: 17708, 11348: 13445, 11349: 8951, 3593: 3825, 24361: 20004, 24363: 20007, 11371: 9088, 16329: 12460, 16323: 12451, 16326: 12455, 16325: 12457, 24382: 20079, 24383: 20081,
   24417: 20080, 10667: 8410, 10668: 8411, 10669: 8412, 10692: 8423, 10693: 8424, 17038: 12820, 18125: 13810, 18141: 13813, 17528: 13442, 6615: 5634, 3169: 3387, 11359: 9030,
   17540: 13455, 17543: 13457, 17548: 13459, 17549: 13461, 17544: 13456, 17546: 13458, 7233: 6049, 25661: 21023, 24799: 20452, 18192: 13928, 22730: 18254,
-  17531: 13444, 17530: 13443, 17534: 13446, 16666: 12662, 27869: 20520, 13241: 10646, 19769: 15993,
+  17531: 13444, 17530: 13443, 11903: 6149, 16591: 8529, 16593: 8529, 16595: 8529, 17534: 13446, 16666: 12662, 27869: 20520, 13241: 10646, 19769: 15993,
   'we:2506': 18262, 'we:1643': 12404, 'we:1703': 12643, 'we:2628': 20749, 'we:2629': 20748, 'we:2627': 20750, 'we:2625': 20747, 'we:2685': 23123, 'we:2684': 23122, 'we:25': 3824, 'we:26': 3829 };
 
 // What one player had at a boss pull, from Warcraft Logs' CombatantInfo snapshot. Shared by the raid
@@ -531,7 +531,7 @@ async function partsPrice(parts, date) {
 const FOODS = `Bobbing Apple|2 Stamina and Spirit;Cactus Apple Surprise|2 Stamina and Spirit;Winter Veil Cookie|2 Stamina and Spirit;Egg Nog|2 Stamina and Spirit;Beer Basted Boar Ribs|1 Strength;Boiled Clams|1 Stamina;Brilliant Smallfish|2 Attack Power;Chocolate Square|2 Stamina and Spirit;Cooked Crab Claw|1 Intellect;Crispy Bat Wing|1 Intellect;Gingerbread Cookie|2 Stamina and Spirit;Herb Baked Egg|1 Stamina;Kaldorei Spider Kabob|1 Stamina;Murloc Fin Soup|3 Stamina;Peace Tea|2 Healing Power;Roasted Boar Meat|1 Strength;Roasted Kodo Meat|1 Stamina;Slitherskin Mackerel|6 Attack Power;Smoked Bear Meat|1 Strength;Spiced Wolf Meat|1 Agility;Strider Stew|1 Intellect;Tasty Raptor Bites|1 Intellect;Venomous Smoothie|1 Spirit;Big Bear Steak|3 Strength;Blood Sausage|3 Strength;Breakfast Omelette|3 Stamina;Carrion Surprise|3 Stamina;Clam Chowder|3 Stamina;Coyote Steak|3 Agility;Crab Cake|3 Intellect;Crispy Lizard Tail|3 Stamina;Crocolisk Steak|3 Agility;Dry Pork Ribs|3 Strength;Expiring Crab Cake|3 Stamina;Expiring Crocolisk Steak|3 Stamina;Goretusk Liver Pie|3 Strength;Longjaw Mud Snapper|10 Attack Power;Pincer Bites|1 Intellect;Rainbow Fin Albacore|1 Spell Damage;Redridge Goulash|3 Intellect;Royal Tea|7 Healing Power;Skywall Souffle|1 Stamina;Slimy Smoothie|3 Spirit;Twice-Spiced Raptor Slice|3 Intellect;Smoked Sagefish|4 Spell Damage;Crocolisk Gumbo|5 Agility;Curiously Tasty Omelet|5 Stamina;Goblin Deviled Clams|5 Stamina;Gooey Spider Cake|5 Stamina;Hot Lion Chops|5 Agility;Lean Venison|5 Strength;Lean Wolf Steak|5 Agility;Mrrggl Smrrthle|5 Spirit;Mystery Stew|5 Stamina;Roast Raptor|5 Intellect;Root Tea|11 Healing Power;Seasoned Wolf Kabob|5 Agility;Soothing Turtle Bisque|5 Stamina;Succulent Pork Ribs|5 Strength;Barbecued Buzzard Wing|10 Intellect;Bear Brisket|10 Strength;Briny Seafood Stew|14 Spell Damage;Calcified Smoothie|10 Spirit;Giant Clam Scorcho|10 Stamina;Giant Scrambled Eggs|10 Stamina;Heavy Crocolisk Stew|10 Agility;Heavy Kodo Stew|10 Stamina;Hot Wolf Ribs|10 Agility;Mithril Head Trout|20 Attack Power;Plain Ol' Paletusk|10 Strength;Raging Raptor Ribs|10 Intellect;Spiced Chili Crab|10 Intellect;Tasty Lion Steak|10 Agility;Triage Tea|22 Healing Power;Sagefish Delight|7 Spell Damage;Cooked Glossy Mightfish|30 Attack Power;Grilled Squid|1% Critical Strike chance;Hot Smoked Bass|1% Critical Strike chance;Jungle Stew|15 Agility;Nightfin Soup|22 Spell Damage;Plated Armorfish|150 Armor;Poached Sunscale Salmon|40 Attack Power;Raptor Rouladen|15 Intellect;Runn Tum Tuber Surprise|15 Intellect;Savory Stag Sliders|15 Strength;Spider Sausage|15 Stamina;Spotted Yellowtail|22 Spell Damage;Spicy Smoothie|15 Spirit;Sunny Tea|33 Healing Power;Tender Wolf Steak|15 Agility;Undermine Clam Chowder|15 Stamina;Clamlette Surprise|12 Stamina and Spirit;Baked Salmon|28 Spell Damage;Bat Hachee|20 Intellect;Bear Bruscitti|20 Strength;Clam Linguine|20 Stamina;Dirge's Kickin' Chimaerok Chops|25 Stamina;Flank au Poivre|20 Agility;Lobster Stew|28 Spell Damage;Mightfish Steak|40 Attack Power;Prehistoric Pulled Raptor|20 Intellect;Sage's Tea|44 Healing Power;Savory Turtle Stew|20 Stamina;Smoked Desert Dumplings|20 Strength;Soaring Pamplona|20 Intellect;Steaming Stag Steak|20 Strength;Swiftstrike Steak|20 Agility;Wicked Smoothie|20 Spirit`.split(';').map(x => x.split('|'));
 function effectKey(text) {
   let t = String(text || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').toLowerCase();
-  const sentence = t.match(/(increase|gain|improve)[^.]*\d[^.]*/); if (sentence) t = sentence[0];   // the bonus, not range or cast time
+  const sentence = t.match(/[^.]*(increas|gain|improv)[^.]*\d[^.]*/); if (sentence) t = sentence[0];   // the bonus, not range or cast time
   t = t.replace(/for \d+ (min|sec)\w*\.?/g, ' ').replace(/\d+ (min|sec)\w*/g, ' ');
   const num = (t.match(/(\d+)\s*%?/) || [])[1]; if (!num) return null;
   let stat;
@@ -541,16 +541,26 @@ function effectKey(text) {
   return stat + ':' + num;
 }
 const FOOD_BY_EFFECT = FOODS.reduce((m, [n, e]) => { const k = effectKey(e); if (k) (m[k] ||= []).push(n); return m; }, {});
+// WoW Forever uses ONE Well Fed buff per stat (Wowhead shows it as "+1"), so the buff tells the stat
+// but not the size. Those are priced as the cheapest raid-grade food for that stat ('stat:*'):
+// any food giving at least 75% of the strongest food's bonus (e.g. Stamina: the +20 stews and +25 Chops).
+for (const k of Object.keys(FOOD_BY_EFFECT)) {
+  const [stat] = k.split(':'), ks = Object.keys(FOOD_BY_EFFECT).filter(x => x.split(':')[0] === stat && x.split(':')[1] !== '*');
+  const best = Math.max(...ks.map(x => +x.split(':')[1]));
+  FOOD_BY_EFFECT[stat + ':*'] = [...new Set(ks.filter(x => +x.split(':')[1] >= 0.75 * best).flatMap(x => FOOD_BY_EFFECT[x]))];
+}
 // What a Well Fed buff (by spell id) gives, from its Wowhead tooltip; remembered in this browser
-const wfCache = (() => { try { return JSON.parse(localStorage.getItem('wfEffect') || '{}'); } catch (_) { return {}; } })();
+const wfCache = (() => { try { return JSON.parse(localStorage.getItem('wfEffect2') || '{}'); } catch (_) { return {}; } })();
 async function wellFedEffect(id) {
   if (wfCache[id] !== undefined) return wfCache[id];
   const url = `https://nether.wowhead.com/${WOWHEAD_BRANCH}/tooltip/spell/${id}`;
   let j;
   try { const r = await fetch(url); if (!r.ok) throw new Error('Wowhead HTTP ' + r.status); j = await r.json(); }
   catch (e) { const r = await fetch(`${CF_WORKER_URL}/proxy?url=${encodeURIComponent(url)}`); if (!r.ok) throw e; j = await r.json(); }   // if Wowhead blocks the browser
-  wfCache[id] = effectKey((j.buff || '') + ' ' + (j.tooltip || '')) || null;
-  try { localStorage.setItem('wfEffect', JSON.stringify(wfCache)); } catch (_) { /* full */ }
+  let eff = effectKey(j.buff || '') || effectKey(j.tooltip || '');
+  if (eff && /:[01]$/.test(eff) && !/^crit/.test(eff)) eff = eff.split(':')[0] + ':*';   // the per-stat placeholder
+  wfCache[id] = eff || null;
+  try { localStorage.setItem('wfEffect2', JSON.stringify(wfCache)); } catch (_) { /* full */ }
   return wfCache[id];
 }
 // → { item, copper, food } for the cheapest food giving this Well Fed, at that date; null if unknown
@@ -571,6 +581,11 @@ async function priceDerived(raid) {
   let n = 0;
   for (const k of keys) {
     if (manualItem(k)) continue;   // an officer's match wins
+    if (KNOWN_CASTS[k] && /^restore mana$/i.test(raid.names?.[k] || '')) raid.names[k] = KNOWN_CASTS[k];
+    if (!raid.items[k] && DEFAULT_ITEM[k]) {   // newly known items in older raids
+      raid.items[k] = DEFAULT_ITEM[k];
+      if (raid.prices[DEFAULT_ITEM[k]] == null) raid.prices[DEFAULT_ITEM[k]] = await priceOn(DEFAULT_ITEM[k], raid.date).catch(() => null);
+    }
     const name = raid.names?.[k];
     if (isWellFed(name)) {
       const b = await wellFedPrice(k, raid.date); if (!b) continue;
