@@ -292,7 +292,9 @@ async function readReport({ code, site }, progress) {
   const bossAt = ts => allBoss.find(f => ts >= f.startTime - 10e3 && ts <= f.endTime);
   const potName = id => KNOWN_BUFFS[id] || KNOWN_CASTS[id] || abil.get(id) || '';
   const pots = new Map();
-  const notePot = (ts, actor, id) => { if (!isPotionName(potName(id))) return; const f = bossAt(ts); if (f) (pots.get(f.id) || pots.set(f.id, new Set()).get(f.id)).add(actor); };
+  const potNames = new Map();   // 'fightId:actorId' → Set of potion names
+  const notePot = (ts, actor, id) => { const pn = potName(id); if (!isPotionName(pn)) return; const f = bossAt(ts); if (!f) return;
+    (pots.get(f.id) || pots.set(f.id, new Set()).get(f.id)).add(actor); (potNames.get(f.id + ':' + actor) || potNames.set(f.id + ':' + actor, new Set()).get(f.id + ':' + actor)).add(pn); };
   let t = lo;
   for (let page = 0; t != null && page < 60; page++) {
     const ev = (await wcl(`query($c:String!,$s:Float,$e:Float){ reportData{ report(code:$c){
@@ -324,13 +326,17 @@ async function readReport({ code, site }, progress) {
     const span = new Map();
     for (const e of ci) {
       const x = bossFights.find(y => y.f.id === e.fight), p = x && P(x.g, e.sourceID); if (!p) continue;
-      const fl = { f: 0, e: 0, d: 0, w: (e.gear || []).some(gr => gr?.temporaryEnchant) ? 1 : 0, cat: 0 };
+      const wo = (e.gear || []).filter(gr => gr?.temporaryEnchant).map(gr => gr.temporaryEnchant);
+      const fl = { f: 0, e: 0, d: 0, w: wo.length ? 1 : 0, cat: 0, x: [], wo, fn: '' };
       snaps.set(e.fight + ':' + e.sourceID, fl);
       for (const au of e.auras || []) {
         const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
         if (au.name && !abil.has(aid)) abil.set(aid, au.name);
         const an = au.name || abil.get(aid) || KNOWN_BUFFS[aid] || '';
-        if (isFlaskBuff(aid, an)) fl.f = 1; else if (isElixirBuff(aid, an)) fl.e++;
+        if (isFlaskBuff(aid, an)) { fl.f = 1; fl.fn = an; } else if (isElixirBuff(aid, an)) fl.e++;
+        if (!isFlaskBuff(aid, an) && (isElixirBuff(aid, an) || /juju|firewater|troll's blood/i.test(an))) fl.x.push(an);
+        if (/^(arcane intellect|arcane brilliance)$/i.test(an)) fl.ai = 1;
+        if (/^(divine spirit|prayer of spirit)$/i.test(an)) fl.ds = 1;
         if (isFoodBuff(aid, an)) fl.d = 1;
         if (/^cat form$/i.test(an)) fl.cat = 1;
         if (!consumableBuff(aid)) continue;
@@ -405,7 +411,7 @@ async function readReport({ code, site }, progress) {
       const pp = {};
       for (const id of f.friendlyPlayers) {
         const sn = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn || !a) continue;
-        pp[normalizeName(baseName(a.name))] = { ...sn, p: pots.get(f.id)?.has(id) ? 1 : 0 };
+        pp[normalizeName(baseName(a.name))] = { ...sn, p: pots.get(f.id)?.has(id) ? 1 : 0, pn: [...(potNames.get(f.id + ':' + id) || [])] };
       }
       return { e: f.encounterID, n: f.name, k: f.kill ? 1 : 0, p: pp };
     });
@@ -666,6 +672,75 @@ const knownClass = c => !!CLASS_COLORS[c];
 // appearances don't count as attendance and don't drag consumable averages down.
 const present = p => (p.fights || 0) > 0;
 const presentPlayers = r => Object.entries(r.players).filter(([, p]) => present(p));
+// ── Consumable quality (WoW Forever rules; researched Dec 30 2026) ──
+// Forever has no battle/guardian elixir split: elixirs stack, but only ONE per stat counts (the
+// highest), only one +2% crit bonus counts, Juju Power overrides Greater Strength, Juju Might and
+// the firewaters share Attack Power, and Intellect/Spirit elixirs add nothing under Arcane
+// Intellect/Brilliance or Divine Spirit/Prayer of Spirit.
+// ELIXIRS: normalised name → stat groups with their value (bigger = stronger).
+const ELIXIRS = {
+  'greater arcane': { sp: 35 }, 'arcane': { sp: 20 }, 'lesser arcane': { sp: 15 }, 'minor arcane': { sp: 5 },
+  'mongoose': { agi: 25, crit: 2 }, 'greater agility': { agi: 25 }, 'agility': { agi: 15 }, 'lesser agility': { agi: 8 }, 'minor agility': { agi: 4 },
+  'grizzly': { str: 25, crit: 2 }, 'greater strength': { str: 25 }, 'giants': { str: 25 }, 'ferocity': { str: 18, agi: 18 }, 'brute force': { str: 18, sta: 18 },
+  'strength': { str: 10 }, 'ogre strength': { str: 8 }, 'minor strength': { str: 4 }, 'juju power': { str: 30 },
+  'owl': { int: 25, crit: 2 }, 'greater intellect': { int: 25 }, 'the sages': { int: 18, spi: 18 }, 'intellect': { int: 10 }, 'lesser intellect': { int: 6 }, 'wisdom': { int: 3 },
+  'sages': { spi: 25, crit: 2 }, 'greater spirit': { spi: 18 }, 'spirit': { spi: 10 }, 'lesser spirit': { spi: 6 }, 'minor spirit': { spi: 3 },
+  'whale': { crit: 2, whale: 1 },
+  "greater cleric's": { heal: 40 }, "cleric's": { heal: 30 }, "lesser cleric's": { heal: 20 }, "minor cleric's": { heal: 10 },
+  'phalanx': { hp: 400, armor: 500 }, 'greater fortitude': { hp: 400 }, 'fortitude': { hp: 200 }, 'lesser fortitude': { hp: 120 }, 'minor fortitude': { hp: 27 },
+  'superior defense': { armor: 450 }, 'greater defense': { armor: 450 }, 'defense': { armor: 250 }, 'lesser defense': { armor: 150 }, 'minor defense': { armor: 50 },
+  'greater mageblood': { mp5: 20 }, 'mageblood': { mp5: 12 }, 'lesser mageblood': { mp5: 6 }, 'minor mageblood': { mp5: 3 },
+  "major troll's blood": { hp5: 20 }, "mighty troll's blood": { hp5: 12 }, "strong troll's blood": { hp5: 6 }, "weak troll's blood": { hp5: 2 },
+  'holy power': { holy: 40 }, 'shadow power': { shadow: 40 }, 'nature power': { nature: 40 }, 'frost power': { frost: 15 }, 'greater firepower': { fire: 40 }, 'fire power': { fire: 10 }, 'firepower': { fire: 10 },
+  'juju might': { ap: 40 }, 'distilled firewater': { ap: 40 }, 'winterfall firewater': { ap: 35 },
+};
+// Older or differently named buffs → the same entries
+const ELIXIR_ALIAS = { 'greater armor': 'superior defense', 'health ii': 'fortitude', 'mana regeneration': 'mageblood', 'arcane elixir': 'arcane', 'elixir of the sages': 'the sages' };
+// A lower tier of a line → what to use instead
+const BETTER = {
+  'arcane': 'Greater Arcane Elixir', 'lesser arcane': 'Greater Arcane Elixir', 'minor arcane': 'Greater Arcane Elixir',
+  'agility': 'Elixir of Greater Agility or Mongoose', 'lesser agility': 'Elixir of Greater Agility or Mongoose', 'minor agility': 'Elixir of Greater Agility or Mongoose',
+  'strength': 'Elixir of Greater Strength or Grizzly', 'ogre strength': 'Elixir of Greater Strength or Grizzly', 'minor strength': 'Elixir of Greater Strength or Grizzly',
+  'intellect': 'Elixir of Greater Intellect or the Owl', 'lesser intellect': 'Elixir of Greater Intellect or the Owl', 'wisdom': 'Elixir of Greater Intellect or the Owl',
+  'spirit': 'Elixir of Greater Spirit or Sages', 'lesser spirit': 'Elixir of Greater Spirit or Sages', 'minor spirit': 'Elixir of Greater Spirit or Sages',
+  "cleric's": "Greater Cleric's Elixir", "lesser cleric's": "Greater Cleric's Elixir", "minor cleric's": "Greater Cleric's Elixir",
+  'fortitude': 'Elixir of Greater Fortitude or the Phalanx', 'lesser fortitude': 'Elixir of Greater Fortitude or the Phalanx', 'minor fortitude': 'Elixir of Greater Fortitude or the Phalanx',
+  'defense': 'Elixir of Greater Defense or the Phalanx', 'lesser defense': 'Elixir of Greater Defense or the Phalanx', 'minor defense': 'Elixir of Greater Defense or the Phalanx',
+  'mageblood': 'Greater Mageblood Elixir', 'lesser mageblood': 'Greater Mageblood Elixir', 'minor mageblood': 'Greater Mageblood Elixir',
+  "mighty troll's blood": "Major Troll's Blood Potion", "strong troll's blood": "Major Troll's Blood Potion", "weak troll's blood": "Major Troll's Blood Potion",
+};
+const WEAPON_BETTER = [
+  [/^(minor |lesser )?wizard oil$/i, 'Brilliant Wizard Oil'], [/^(minor |lesser )mana oil$/i, 'Brilliant Mana Oil'],
+  [/^(rough |coarse |heavy |solid |dense )(sharpening stone|weightstone)$/i, 'Elemental Sharpening Stone'],
+];
+const POTION_BETTER = [
+  [/^superior frenzy/i, 'Major Frenzy Potion'], [/^superior spellblasting/i, 'Major Spellblasting Potion'], [/^superior mender/i, "Major Mender's Potion"],
+  [/^(superior|greater) mana potion$/i, 'Major Mana Potion'], [/^(superior|greater) healing potion$/i, 'Major Healing Potion'],
+];
+const elixirKey = n => {
+  let k = String(n || '').toLowerCase().trim().replace(/\s+potion$/, '');
+  if (ELIXIR_ALIAS[k]) return ELIXIR_ALIAS[k];
+  k = k.replace(/^elixir of (the )?/, '').replace(/ elixir$/, '');
+  return ELIXIR_ALIAS[k] || k;
+};
+// → { count: elixirs that add something, wasted: [{ name, by }], lower: [{ name, use }] }
+function elixirQuality(names, sn) {
+  const items = names.map(n => ({ name: n, key: elixirKey(n) })).map(x => ({ ...x, g: ELIXIRS[x.key] || null }));
+  const best = {};   // group → highest value among active elixirs and raid buffs
+  const bump = (grp, v, src) => { if (!best[grp] || v > best[grp].v) best[grp] = { v, src }; };
+  if (sn?.ai) bump('int', 31, 'Arcane Intellect');
+  if (sn?.ds) bump('spi', 40, 'Divine Spirit');
+  // Elixirs covering more stats claim ties first (Mongoose before Greater Agility, Phalanx before Greater Fortitude)
+  [...items].filter(x => x.g).sort((a, b) => Object.keys(b.g).length - Object.keys(a.g).length).forEach(x => { for (const [grp, v] of Object.entries(x.g)) bump(grp, v, x.name); });
+  const wasted = [], lower = [];
+  for (const x of items) {
+    if (!x.g) continue;   // unknown elixir: assume it adds something
+    const adds = Object.keys(x.g).some(grp => best[grp].src === x.name);   // the strongest source of at least one stat
+    if (!adds) wasted.push({ name: x.name, by: [...new Set(Object.keys(x.g).map(grp => best[grp].src))].join(' + ') });
+    else if (BETTER[x.key]) lower.push({ name: x.name, use: BETTER[x.key] });
+  }
+  return { count: items.length - wasted.length, wasted, lower };
+}
 // ── Raid expectations ──
 // Checked at each boss's checked pull (its kill, else its longest attempt), from the buff snapshot
 // Warcraft Logs takes at the pull, plus potions/runes used in the fight.
@@ -681,26 +756,40 @@ function expectations(raid, pk) {
   const melee = ['Rogue', 'Warrior'].includes(p.cls), checks = [];
   for (const b of raid.bosses) {
     const sn = b.p?.[pk]; if (!sn) continue;
-    const prog = priorKills(raid, b.e) < 2, noFlask = melee || (p.cls === 'Druid' && sn.cat), miss = [];
+    const prog = priorKills(raid, b.e) < 2, noFlask = melee || (p.cls === 'Druid' && sn.cat), miss = [], sub = [], notes = [];
+    // Elixirs that add nothing (same stat as a stronger one, or under a raid buff) don't count
+    const q = sn.x ? elixirQuality(sn.x, sn) : null, elix = q ? q.count : sn.e;
+    if (q) for (const w of q.wasted) notes.push(`${w.name} adds nothing with ${w.by}`);
+    const elixirsCount = prog || !sn.f;   // on farm, elixirs only matter without a flask
     if (prog) {
       if (!noFlask && !sn.f) miss.push('flask');
-      if (sn.e < 2) miss.push(sn.e ? '2nd elixir' : '2 elixirs');
+      if (elix < 2) miss.push(elix ? '2nd elixir' : '2 elixirs');
       if (!sn.d) miss.push('food'); if (!sn.w) miss.push('weapon oil/stone'); if (!sn.p) miss.push('combat potion');
     } else {
-      if (!sn.f && sn.e < 2) miss.push(sn.e ? 'flask or 2nd elixir' : 'flask or 2 elixirs');
+      if (!sn.f && elix < 2) miss.push(elix ? 'flask or 2nd elixir' : 'flask or 2 elixirs');
       if (!sn.d) miss.push('food'); if (!sn.w) miss.push('weapon oil/stone');
     }
-    checks.push({ boss: b.n, prog, kill: !!b.k, miss });
+    // Lower tiers of a line, where they count toward the requirements
+    if (q && elixirsCount) for (const l of q.lower) sub.push(`${l.name} → use ${l.use}`);
+    for (const id of sn.wo || []) {
+      const wn = TEMP_ENCHANTS[id] || raid.names?.['we:' + id] || '', hit = WEAPON_BETTER.find(([re]) => re.test(wn));
+      if (hit) sub.push(`${wn} → use ${hit[1]}`);
+    }
+    if (prog && sn.pn?.length) {
+      const lowers = sn.pn.map(n => [n, POTION_BETTER.find(([re]) => re.test(n))]);
+      if (lowers.every(([, h]) => h)) for (const [n, h] of lowers) sub.push(`${n} → use ${h[1]}`);
+    }
+    checks.push({ boss: b.n, prog, kill: !!b.k, miss, sub: [...new Set(sub)], notes });
   }
   if (!checks.length) return null;
-  const failed = checks.filter(c => c.miss.length);
+  const failed = checks.filter(c => c.miss.length || c.sub.length);
   return { ok: !failed.length, checks, failed, dismissed: !!raid.dismissed?.[pk] };
 }
 const flagged = x => x && !x.ok && !x.dismissed;
 function flagHtml(x) {
   if (!x) return '';
   if (x.ok) return '<span class="flag ok" title="Met expectations on every boss">✓ expectations</span>';
-  const why = x.failed.map(c => `${c.boss} (${c.prog ? 'progression' : 'farm'}): no ${c.miss.join(', ')}`).join('\n');
+  const why = x.failed.map(c => `${c.boss} (${c.prog ? 'progression' : 'farm'}): ${[c.miss.length ? 'no ' + c.miss.join(', ') : '', ...c.sub].filter(Boolean).join('; ')}`).join('\n');
   return x.dismissed ? `<span class="flag ok" title="${esc('Flag dismissed by an officer. Missed:\n' + why)}">✓ expectations*</span>` : `<span class="flag no" title="${esc(why)}">⚠ expectations</span>`;
 }
 async function toggleDismiss(key, pk) {
@@ -717,7 +806,8 @@ function expectationsHtml(r, pk) {
   return `<div style="margin-top:8px;"><b class="small">Expectations</b> ${flagHtml(x)}
     ${!x.ok && writeToken ? `<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(pk)}')">${x.dismissed ? 'Restore flag' : 'Dismiss flag'}</button>` : ''}
     <table class="exp-list"><tbody>${x.checks.map(c => `<tr><td>${esc(c.boss)}${c.kill ? '' : ' <span class="dim small">(not killed)</span>'}</td><td class="dim small">${c.prog ? 'progression' : 'farm'}</td>
-      <td>${c.miss.length ? `<span style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</span>` : '<span style="color:var(--green)">✓</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+      <td>${c.miss.length ? `<div style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</div>` : ''}${c.sub.map(t => `<div style="color:var(--orange)">not the best: ${esc(t)}</div>`).join('')}
+        ${!c.miss.length && !c.sub.length ? '<span style="color:var(--green)">✓</span>' : ''}${c.notes.map(t => `<div class="dim small">${esc(t)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function logCounts() {
   const m = new Map();
