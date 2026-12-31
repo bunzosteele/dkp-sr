@@ -59,6 +59,7 @@
   .dots { display: flex; gap: 3px; flex-wrap: wrap; }
   .dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--border); }
   .dot.y { background: var(--green); border-color: var(--green); }
+  .dot.warn { background: var(--orange); border-color: var(--orange); } .dot.bad { background: var(--red); border-color: var(--red); } .dot.unk { background: var(--gold-dim); border-color: var(--gold-dim); }
   .pick { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
   .pick label { font-size: 14px; border: 1px solid var(--border); border-radius: 3px; padding: 2px 8px; cursor: pointer; user-select: none; }
   .pick input { display: none; } .pick label.on { border-color: var(--gold-dim); background: rgba(201,168,76,0.1); }
@@ -1288,9 +1289,11 @@ function renderMembers() {
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td><td class="num" title="Raids where they didn't meet expectations (not counting dismissed flags)">${flagCounts(e.exps)}</td>
         <td class="num" style="color:${swCol(e.sweat)}" title="vs the world's top 10 of their spec">${sweatPct(e.sweat)}</td>
-        <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
+        <td><div class="dots">${raids.slice(-10).map((r, i) => `${(() => { const x = mine.has(r.key) ? expectations(r, e.key) : null, lv = !mine.has(r.key) ? '' : !x ? 'unk' : flagLevel(x) || 'y';
+          const what = !mine.has(r.key) ? 'absent' : !x ? 'present (expectations not checked — re-import)' : { y: x.dismissed ? 'met expectations (flag dismissed)' : 'met expectations', warn: 'missed expectations', bad: 'way off expectations' }[lv];
+          return `<span class="dot ${lv}" style="${Math.max(0, raids.length - 10) + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone + ' — ' + what)}"></span>`; })()}`).join('')}</div></td>
         <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join(''))(autoListed()) || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
-  </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>
+  </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Dots: green met expectations, orange missed, red way off, gold present but not checked, empty absent. Click a member for their history.</div></div>
   ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Hidden raiders (${hidden.length}) — not in Members, Compare or guild averages</summary>
     <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second; anyone not in any of the last 5 raids moves here until they're back. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
     <div class="scroll"><table><tbody>${hidden.map(e => `<tr><td>${nameHtml(e.name, e.cls)} <span class="dim small">${esc(e.cls || '')}</span></td>
