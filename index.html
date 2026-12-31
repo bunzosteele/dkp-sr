@@ -844,13 +844,24 @@ function sweatRaid(raid, pk) {
   return per.length ? { score: avg(per.map(x => x.score)), per } : null;
 }
 const sweatPct = x => x == null ? '—' : Math.round(100 * x) + '%';
-function sweatColor(v) { return v == null ? 'var(--dim)' : v >= 0.9 ? 'var(--green)' : v >= 0.7 ? 'var(--gold-light)' : 'var(--orange)'; }
+// Graded on a curve within each list: the list's best is full green, its worst red, and the rest run
+// through pale green → yellow → orange in between.
+const SWEAT_STOPS = ['#d0553a', '#e0903a', '#e8d44d', '#b5dc9a', '#3fbf6a'];
+function sweatScale(values) {
+  const vs = values.filter(v => v != null), lo = Math.min(...vs), hi = Math.max(...vs);
+  return v => {
+    if (v == null || !vs.length) return 'var(--dim)';
+    const t = hi > lo ? (v - lo) / (hi - lo) : 1, x = t * (SWEAT_STOPS.length - 1), i = Math.min(SWEAT_STOPS.length - 2, Math.floor(x)), f = x - i;
+    const [a, b] = [SWEAT_STOPS[i], SWEAT_STOPS[i + 1]].map(h => [1, 3, 5].map(j => parseInt(h.slice(j, j + 2), 16)));
+    return '#' + a.map((c, j) => Math.round(c + (b[j] - c) * f).toString(16).padStart(2, '0')).join('');
+  };
+}
 function sweatHtml(r, pk) {
   const s = sweatRaid(r, pk), p = r.players?.[pk];
   if (!s) return p && !p.spec ? '<div class="dim small" style="margin-bottom:8px;">Sweatiness: no spec for this raider (re-import the raid).</div>' : '';
   return `<div style="margin-bottom:10px;"><b>Sweatiness ${sweatPct(s.score)}</b> <span class="dim small">vs the world's top ${p.spec} ${p.cls}s on each boss</span>
-    <table class="exp-list"><tbody>${s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${sweatColor(x.score)}">${sweatPct(x.score)}</td>
-      <td class="small">${x.got.filter(g => g.credit < 1).map(g => `<div style="color:var(--orange)">${g.credit ? 'lower tier' : 'missing'}: ${esc(g.label)}${g.top && g.top !== g.label ? ` <span class="dim">(top used ${esc(g.top)}${g.have ? `, you ${esc(g.have)}` : ''})</span>` : g.have ? ` <span class="dim">(you ${esc(g.have)})</span>` : ''}</div>`).join('') || '<span style="color:var(--green)">everything the top players used ✓</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+    <table class="exp-list"><tbody>${(col => s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${col(x.score)}">${sweatPct(x.score)}</td>
+      <td class="small">${x.got.filter(g => g.credit < 1).map(g => `<div style="color:var(--orange)">${g.credit ? 'lower tier' : 'missing'}: ${esc(g.label)}${g.top && g.top !== g.label ? ` <span class="dim">(top used ${esc(g.top)}${g.have ? `, you ${esc(g.have)}` : ''})</span>` : g.have ? ` <span class="dim">(you ${esc(g.have)})</span>` : ''}</div>`).join('') || '<span style="color:var(--green)">everything the top players used ✓</span>'}</td></tr>`).join(''))(sweatScale(s.per.map(x => x.score)))}</tbody></table></div>`;
 }
 
 // Fetching a benchmark (officers: the Worker only relays rankings lookups for the write token)
@@ -1011,12 +1022,16 @@ function logCounts() {
   return m;
 }
 function classOf() { const m = new Map(); for (const r of store.raids) for (const [k, p] of Object.entries(r.players)) if (knownClass(p.cls) || !m.has(k)) m.set(k, p.cls); return m; }
-function listedSet() {
-  const c = logCounts(), cls = classOf(), out = new Set(store.included);
-  for (const [k, logs] of c) if (logs.size >= 2 && knownClass(cls.get(k))) out.add(k);
+// Present in at least one of the guild's last 5 saved raids (any size)
+function recentSet() { return new Set(store.raids.slice().sort((a, b) => b.start - a.start).slice(0, 5).flatMap(r => presentPlayers(r).map(([k]) => k))); }
+// Listed automatically: 2+ logs, a known class and in one of the last 5 raids. Officers can add anyone by hand.
+function autoListed() {
+  const c = logCounts(), cls = classOf(), recent = recentSet(), out = new Set();
+  for (const [k, logs] of c) if (logs.size >= 2 && knownClass(cls.get(k)) && recent.has(k)) out.add(k);
   return out;
 }
-function hiddenReason(k) { return knownClass(classOf().get(k)) ? 'one log' : 'unknown class'; }
+function listedSet() { const out = autoListed(); for (const k of store.included) out.add(k); return out; }
+function hiddenReason(k) { return !knownClass(classOf().get(k)) ? 'unknown class' : (logCounts().get(k)?.size || 0) < 2 ? 'one log' : 'not in the last 5 raids'; }
 let showUnknown = false;
 async function toggleInclude(k) {
   if (!writeToken) return;
@@ -1051,15 +1066,16 @@ function setSort(col) { sortState = { col, dir: sortState.col === col ? -sortSta
 
 function renderRaids() {
   const raids = filteredRaids().slice().reverse();
+  const raidSweat = r => avg(presentPlayers(r).map(([k]) => sweatRaid(r, k)?.score).filter(v => v != null)), swCol = sweatScale(raids.map(raidSweat));
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card">
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
       <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button>
       <button class="btn small ghost" ${benching || reimporting ? 'disabled' : ''} onclick="benchAll(false)" title="Fetch the world top-10 consumables for every spec and boss that doesn't have them yet">Fetch sweatiness benchmarks</button></span></div>` : ''}
     <div id="msg" class="msg"></div>
     <div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Size</th><th class="num">Raiders</th><th class="num">Bosses killed</th><th class="num">Flags</th><th class="num" title="Average sweatiness of the raiders, vs the world's top 10 of their spec">Sweat</th><th class="num">Gold</th><th></th></tr></thead><tbody>
-    ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0), sw = avg(presentPlayers(r).map(([k]) => sweatRaid(r, k)?.score).filter(v => v != null));
+    ${raids.map(r => { const g = presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0), sw = raidSweat(r);
       return `<tr class="click" onclick="openSaved('${r.key}')"><td style="white-space:nowrap;">${fmtDate(r.date)}</td><td>${esc(r.title)}<div class="dim small">${esc(r.zone)}</div></td><td>${sizeTag(r.size)}</td>
-        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num">${r.bosses ? (n => n ? `<span style="color:var(--orange)" title="Raiders who didn't meet expectations">⚠ ${n}</span>` : '<span class="dim">—</span>')(presentPlayers(r).filter(([k, p]) => knownClass(p.cls) && flagged(expectations(r, k))).length) : '<span class="dim small" title="Re-import to check expectations">?</span>'}</td><td class="num" style="color:${sweatColor(sw)}">${sweatPct(sw)}</td><td class="num gold">${fmtGold(g, true)}</td>
+        <td class="num">${presentPlayers(r).length}</td><td class="num dim">${r.kills}</td><td class="num">${r.bosses ? (n => n ? `<span style="color:var(--orange)" title="Raiders who didn't meet expectations">⚠ ${n}</span>` : '<span class="dim">—</span>')(presentPlayers(r).filter(([k, p]) => knownClass(p.cls) && flagged(expectations(r, k))).length) : '<span class="dim small" title="Re-import to check expectations">?</span>'}</td><td class="num" style="color:${swCol(sw)}">${sweatPct(sw)}</td><td class="num gold">${fmtGold(g, true)}</td>
         <td class="num" style="white-space:nowrap;">${writeToken ? `<button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="event.stopPropagation();reimportOne('${r.key}')">Re-import</button>
           <button class="btn small danger" onclick="event.stopPropagation();deleteRaid('${r.key}')">Remove</button>` : ''}</td></tr>`; }).join('')
       || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
@@ -1122,21 +1138,21 @@ function renderMembers() {
   const val = { flags: e => e.flags, name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, sweat: e => e.sweat ?? -1, last: e => e.last };
   stats.sort((a, b) => { const x = val[sortState.col](a), y = val[sortState.col](b); return (x < y ? -1 : x > y ? 1 : 0) * sortState.dir || a.name.localeCompare(b.name); });
   const th = (label, col, cls = '') => `<th class="sort ${cls}" onclick="setSort('${col}')">${label}${sortState.col === col ? (sortState.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
-  const raids = filteredRaids(), counts = logCounts();
+  const raids = filteredRaids(), swCol = sweatScale(stats.map(e => e.sweat));
   const hidden = memberStats(raids, { all: true }).filter(e => !listedSet().has(e.key)).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
       ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}${th('Flags', 'flags', 'num')}${th('Sweat', 'sweat', 'num')}<th>Last 10 raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
-    ${stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
-      const manual = store.included.includes(e.key) && !((counts.get(e.key)?.size || 0) >= 2 && knownClass(e.cls));
+    ${(auto => stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
+      const manual = store.included.includes(e.key) && !auto.has(e.key);
       return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}${manual ? ` · added by hand${writeToken ? ` <a class="link" onclick="event.stopPropagation();toggleInclude('${e.key}')" title="Hide again until they're in a 2nd log">✕</a>` : ''}` : ''}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td><td class="num" title="Raids where they didn't meet expectations (not counting dismissed flags)">${e.flags ? `<span style="color:var(--orange)">⚠ ${e.flags}</span>` : '<span class="dim">—</span>'}</td>
-        <td class="num" style="color:${sweatColor(e.sweat)}" title="vs the world's top 10 of their spec">${sweatPct(e.sweat)}</td>
+        <td class="num" style="color:${swCol(e.sweat)}" title="vs the world's top 10 of their spec">${sweatPct(e.sweat)}</td>
         <td><div class="dots">${raids.slice(-10).map((r, i) => `<span class="dot ${mine.has(r.key) ? 'y' : ''}" style="${raids.length - 10 + i < e.first ? 'opacity:0.25' : ''}" title="${esc(fmtShort(r.date) + ' ' + r.zone)}"></span>`).join('')}</div></td>
-        <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join('') || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
+        <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join(''))(autoListed()) || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
   </tbody></table></div><div class="note">Attendance = saved raids they were in, out of the saved raids since their first one (with the raid-size filter above). Click a member for their history.</div></div>
   ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Hidden raiders (${hidden.length}) — not in Members, Compare or guild averages</summary>
-    <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
+    <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second; anyone not in any of the last 5 raids moves here until they're back. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
     <div class="scroll"><table><tbody>${hidden.map(e => `<tr><td>${nameHtml(e.name, e.cls)} <span class="dim small">${esc(e.cls || '')}</span></td>
       <td><span class="tag">${hiddenReason(e.key)}</span></td><td class="dim small">${e.raids.map(x => `${fmtShort(x.r.date)} ${esc(x.r.zone)}`).join(', ')}</td>
       <td class="num">${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}`;
@@ -1146,6 +1162,7 @@ function openMember(k) { memberKey = k; view = 'member'; render(); }
 function renderMember() {
   const raids = filteredRaids(), e = memberStats(raids, { all: true }).find(x => x.key === memberKey), listed = listedSet();
   if (!e) { $('main').innerHTML = `${sizeFilterHtml()}<div class="card dim">No saved raids for this member with this filter. <a class="link" onclick="go('members')">← Members</a></div>`; return; }
+  const tileCol = sweatScale([...memberStats(raids).map(x => x.sweat), e.sweat]), rowCol = sweatScale(e.raids.map(x => x.sw));
   const guildAvg = raids.map(r => avg(presentPlayers(r).filter(([k]) => listed.has(k)).map(([, p]) => spend(r, p).copper)));
   const totals = {};
   for (const x of e.raids) for (const u of x.s.list) { const t = (totals[u.key] ||= { ...u, n: 0, copper: 0 }); t.n += u.n; t.copper += u.copper; }
@@ -1158,7 +1175,7 @@ function renderMember() {
         <div class="tile"><label>Avg gold / raid</label><div class="v">${fmtGold(e.gold, true)}</div><div class="dim small">guild ${fmtGold(avg(memberStats(raids).map(x => x.gold).filter(v => v != null)), true)}</div></div>
         <div class="tile"><label>Total spent</label><div class="v">${fmtGold(e.total, true)}</div></div>
         <div class="tile"><label>Avg consumables</label><div class="v">${e.uses.toFixed(1)}</div><div class="dim small">per raid</div></div>
-        <div class="tile" title="Consumables at each boss pull vs what the world's top 10 of their spec used on that boss. 100% = everything they used."><label>Sweatiness</label><div class="v" style="color:${sweatColor(e.sweat)}">${sweatPct(e.sweat)}</div><div class="dim small">vs world top 10</div></div>
+        <div class="tile" title="Consumables at each boss pull vs what the world's top 10 of their spec used on that boss. 100% = everything they used."><label>Sweatiness</label><div class="v" style="color:${tileCol(e.sweat)}">${sweatPct(e.sweat)}</div><div class="dim small">vs world top 10</div></div>
       </div>
       <h2>Sweatiness vs the world's top 10 of their spec</h2>
       ${e.raids.some(x => x.sw != null) ? '<div class="chart-box"><canvas id="cSweat"></canvas></div>' : `<div class="dim small">No benchmarks yet — ${writeToken ? 'use “Fetch sweatiness benchmarks” on Saved raids (re-import older raids first so their specs are known).' : 'an officer needs to fetch them.'}</div>`}
@@ -1167,7 +1184,7 @@ function renderMember() {
     <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th class="num">Sweat</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.key === r.key);
         return `<tr><td style="white-space:nowrap;"><a class="link" onclick="openSaved('${r.key}')">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
-          <td class="num" style="color:${sweatColor(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
+          <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
           <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
