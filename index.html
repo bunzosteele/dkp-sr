@@ -169,6 +169,7 @@ async function wcl(query, variables, site) {
   // The Worker's own refusals say "Unauthorized" / "Officers only"; anything else is Warcraft Logs' reply passed through
   if (j.error === 'Unauthorized') throw new Error('The Worker rejected the write token — sign out and enter it again.');
   if (j.error === 'Officers only') throw new Error('The Worker only allows officers to look up logs.');
+  if (r.status === 429 || /too many requests|rate limit/i.test(j.error || j.message || '')) { const err = new Error('Warcraft Logs rate limit reached'); err.rate = true; throw err; }
   if (!r.ok || j.error) {
     const why = j.error || j.message || j.errors?.[0]?.message || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
     throw new Error(`Warcraft Logs refused the request (HTTP ${r.status})${why ? ': ' + why : ''}`);
@@ -580,7 +581,7 @@ async function saveRaids(list) {
   try { await saveStore(); }
   catch (e) { setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); return; }
   const done = `Saved ✓ — ${list.length > 1 ? `${list.length} raids now count` : 'it now counts'} toward attendance and history.`;
-  try { if (await fillBench(list, false, t => setMsg(`${done} ${esc(t)}`, 'busy'))) await saveStore(); setMsg(done, 'ok'); }
+  try { await fillBench(list, false, t => setMsg(`${done} ${esc(t)}`, 'busy')); setMsg(done, 'ok'); }
   catch (e) { setMsg(`${done} Sweatiness benchmarks couldn't be fetched: ${esc(e.message)}`, 'err'); }
   renderAnalyze(true);
 }
@@ -880,7 +881,9 @@ async function benchSnap(entry, site) {
 async function buildBench(e, cls, spec, size, role, site, progress) {
   const top = await topParses(e, cls, spec, size, role === 'healer' ? 'hps' : 'dps', site);
   const list = [];
-  await pool(top, 3, async t => { try { const sl = await benchSnap(t, site); if (sl) list.push(sl); } catch (_) { /* skip a private or broken log */ } progress?.(); });
+  let rate = null;
+  await pool(top, 2, async t => { if (rate) return; try { const sl = await benchSnap(t, site); if (sl) list.push(sl); } catch (err) { if (err.rate) rate = err; /* else: a private or broken log, skip it */ } progress?.(); });
+  if (rate) throw rate;   // don't keep a half-read benchmark
   if (list.length < 3) return { slots: {}, names: {}, n: list.length, at: new Date().toISOString(), none: true };
   return { ...consensus(list), at: new Date().toISOString() };
 }
@@ -894,12 +897,28 @@ function benchNeeded(raids, refresh) {
   }
   return [...need.entries()];
 }
+// Progress is saved every few benchmarks, so hitting Warcraft Logs' hourly limit loses nothing:
+// running it again later carries on with the ones still missing.
+async function rateReset(site) {
+  try { const d = await wcl('{ rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn } }', {}, site); return d.rateLimitData; } catch (_) { return null; }
+}
 async function fillBench(raids, refresh, progress) {
-  const need = benchNeeded(raids, refresh); let done = 0;
+  const need = benchNeeded(raids, refresh); let done = 0, unsaved = 0;
+  const flush = async () => { if (unsaved && writeToken) { await saveStore(); unsaved = 0; } };
   for (const [k, x] of need) {
-    progress(`Sweatiness: top ${x.spec} ${x.cls}s on ${x.boss} (${++done}/${need.length})…`);
-    try { store.bench[k] = await buildBench(x.e, x.cls, x.spec, x.size, x.role, x.site); } catch (err) { if (/refused|Officers|token/i.test(err.message)) throw err; }
+    progress(`Sweatiness: top ${x.spec} ${x.cls}s on ${x.boss} (${done + 1}/${need.length})…`);
+    try { store.bench[k] = await buildBench(x.e, x.cls, x.spec, x.size, x.role, x.site); done++; unsaved++; }
+    catch (err) {
+      if (err.rate) {
+        await flush();
+        const rl = await rateReset(x.site), mins = rl?.pointsResetIn ? Math.ceil(rl.pointsResetIn / 60) : null;
+        throw new Error(`Warcraft Logs' hourly limit was reached after ${done} of ${need.length} benchmarks. Those ${done} are saved — run “Fetch sweatiness benchmarks” again ${mins ? `in about ${mins} min` : 'in an hour'} to carry on with the remaining ${need.length - done}.`);
+      }
+      if (/refused|Officers|token/i.test(err.message)) { await flush(); throw err; }
+    }
+    if (unsaved >= 3) await flush();
   }
+  await flush();
   return need.length;
 }
 let benching = false;
@@ -909,8 +928,8 @@ async function benchAll(refresh) {
   if (!n) return setMsg('Every saved raid already has its sweatiness benchmarks.', 'ok');
   if (!confirm(`${refresh ? 'Re-fetch' : 'Fetch'} ${n} benchmark${n === 1 ? '' : 's'} (top 10 of a spec on a boss)? Each one reads about 10 logs, so this can take a while.`)) return;
   benching = true; render();
-  try { await fillBench(raids, refresh, t => setMsg(esc(t), 'busy')); await saveStore(); benching = false; render(); setMsg(`Sweatiness benchmarks saved (${n}).`, 'ok'); }
-  catch (e) { benching = false; render(); setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
+  try { await fillBench(raids, refresh, t => setMsg(esc(t), 'busy')); benching = false; render(); setMsg(`Sweatiness benchmarks saved (${n}).`, 'ok'); }
+  catch (e) { benching = false; render(); setMsg(esc(e.message), 'err'); }
 }
 
 // ── Raid expectations ──
@@ -1070,8 +1089,8 @@ async function reimportOne(key) {
   const r = store.raids.find(x => x.key === key);
   try {
     const n = await reimportRaid(key, t => setMsg(`${esc(r.title)}: ${t}`, 'busy'));
-    await fillBench(store.raids.filter(x => x.code === r.code), false, t => setMsg(`${esc(r.title)}: ${esc(t)}`, 'busy')).catch(() => {});
     await saveStore();
+    await fillBench(store.raids.filter(x => x.code === r.code), false, t => setMsg(`${esc(r.title)}: ${esc(t)}`, 'busy')).catch(() => {});
     reimporting = false; render(); setMsg(`Re-imported ${esc(r.title)}${n > 1 ? ` (now ${n} separate raids)` : ''}.`, 'ok');
   } catch (e) { reimporting = false; render(); setMsg(esc(e.message), 'err'); await loadStore().catch(() => {}); }
 }
@@ -1087,7 +1106,7 @@ async function reimportAll() {
     catch (e) { failed.push(`${r.title}: ${e.message}`); }
   }
   try { await saveStore(); } catch (e) { failed.push('Saving: ' + e.message); await loadStore().catch(() => {}); }
-  try { if (await fillBench(filteredRaids(), false, t => setMsg(esc(t), 'busy'))) await saveStore(); } catch (e) { failed.push('Sweatiness benchmarks: ' + e.message); }
+  try { await fillBench(filteredRaids(), false, t => setMsg(esc(t), 'busy')); } catch (e) { failed.push(e.message); }
   reimporting = false; render();
   setMsg(`Re-imported ${done} of ${list.length} raids.${failed.length ? ' Problems: ' + failed.map(esc).join(' · ') : ''}`, failed.length ? 'err' : 'ok');
 }
