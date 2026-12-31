@@ -658,8 +658,10 @@ async function setItemFor(k, inputId) {
   const keep = $('msg')?.outerHTML; render(); if (keep && $('msg')) $('msg').outerHTML = keep;
 }
 // One player's consumables in one raid, priced: { copper, list: [{ key, name, n, item, each, copper }] }
+// Not counted at all (officers' call): no gold, no count, no match box, not in sweatiness
+const IGNORED = /^(noggenfogger elixir|warmed rumsey with cream)$/i;
 function spend(raid, p) {
-  const list = Object.entries(p.u || {}).map(([k, n]) => {
+  const list = Object.entries(p.u || {}).filter(([k]) => !IGNORED.test(manualItem(k)?.name || raid.names?.[k] || '')).map(([k, n]) => {
     const m = manualItem(k), item = m?.id || raid.items?.[k] || 0, each = item ? raid.prices?.[item] ?? null : null;
     return { key: k, name: m?.name || raid.names?.[k] || k, n, item, each, copper: each ? each * n : 0, food: !m && raid.wf?.[k] || '' };
   }).sort((a, b) => b.copper - a.copper || b.n - a.n);
@@ -931,7 +933,7 @@ function consumeSlots(sn) {
   const xs = new Set(sn.x || []);
   for (const n of xs) { const g = ELIXIRS[elixirKey(n)]; if (g) for (const [grp, v] of Object.entries(g)) put('el:' + grp, v, n); else put('el:?' + elixirKey(n), 1, n); }
   for (const n of sn.cb || []) {
-    if (xs.has(n) || isFlaskBuff(0, n) || isFoodBuff(0, n) || isPotionName(n) || /protection$|^drink$|^food$/i.test(n)) continue;
+    if (xs.has(n) || isFlaskBuff(0, n) || isFoodBuff(0, n) || isPotionName(n) || IGNORED.test(n) || /protection$|^drink$|^food$/i.test(n)) continue;
     put('b:' + n.toLowerCase(), 1, n);
   }
   for (const n of sn.pn || []) { const [k, v] = potSlot(n); put(k, v, n); }
@@ -1367,7 +1369,7 @@ function renderMember() {
       <h2>Gold per raid vs guild average</h2><div class="chart-box"><canvas id="cMember"></canvas></div>
     </div>
     <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Present</th><th>Expectations</th><th class="num">Sweat</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
-      ${raids.slice(e.first).reverse().map(r => { const x = e.raids.find(y => y.r.key === r.key);
+      ${raids.slice(e.first).reverse().filter(r => e.raids.some(y => y.r.key === r.key)).map(r => { const x = e.raids.find(y => y.r.key === r.key);
         return `<tr ${x ? `class="click" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? '✓' : '<span style="color:var(--red)">✕</span>'}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? ` <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
           <td>${x ? x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>' : ''}</td><td class="num gold">${x ? fmtGold(x.s.copper) : ''}</td></tr>
@@ -1410,6 +1412,13 @@ function renderCompare() {
   drawChart('cBoard', { type: 'bar', data: { labels: board.map(e => e.name), datasets: [{ label: mLabel, data: board.map(mFn), backgroundColor: board.map(e => (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc') }] },
     options: { ...chartOpts({ y: cmp.metric }, ctx => `${mLabel}: ${fmtMetric(cmp.metric, ctx.parsed.x)}`), indexAxis: 'y',
       scales: { x: axis(cmp.metric), y: { ticks: { color: '#d9d4c7', autoSkip: false }, grid: { display: false } } } } });
+  // Click a bar or a name → that raider's page (whichever row is under the pointer)
+  const bc = charts.cBoard;
+  if (bc) {
+    const rowAt = ev => { const rc = bc.canvas.getBoundingClientRect(), y = ev.clientY - rc.top; if (y < bc.chartArea.top || y > bc.chartArea.bottom) return -1; const i = Math.round(bc.scales.y.getValueForPixel(y)); return i >= 0 && i < board.length ? i : -1; };
+    bc.canvas.onclick = ev => { const i = rowAt(ev); if (i >= 0) openMember(board[i].key); };
+    bc.canvas.onmousemove = ev => { bc.canvas.style.cursor = rowAt(ev) >= 0 ? 'pointer' : 'default'; };
+  }
   const sel = stats.filter(e => cmp.picked.includes(e.key));
   drawChart('cTrend', { type: 'line', data: { labels: raids.map(r => fmtShort(r.date) + (r.size ? ' · ' + r.size + 'm' : '')), datasets: sel.map(e => ({
       label: e.name, borderColor: CLASS_COLORS[e.cls] || '#c9a84c', backgroundColor: CLASS_COLORS[e.cls] || '#c9a84c', spanGaps: cmp.trend === 'att', tension: 0.25, pointRadius: 3,
