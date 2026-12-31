@@ -1376,16 +1376,17 @@ function renderMember() {
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
   const sw = e.raids.filter(x => x.sw != null);
   if (sw.length) drawChart('cSweat', { type: 'line', data: { labels: sw.map(x => fmtShort(x.r.date) + ' · ' + x.r.zone), datasets: [
-      { label: e.name, data: sw.map(x => Math.round(100 * x.sw)), borderColor: CLASS_COLORS[e.cls] || '#c9a84c', backgroundColor: CLASS_COLORS[e.cls] || '#c9a84c', tension: 0.25, pointRadius: 4 },
-      { label: 'World top 10', data: sw.map(() => 100), borderColor: '#8a8f96', borderDash: [5, 4], pointRadius: 0 }] },
-    options: chartOpts({ y: 'att' }, ctx => ctx.datasetIndex ? 'World top 10: 100%' : `${e.name}: ${ctx.parsed.y}%`) });
+      { label: e.name, data: sw.map(x => Math.round(100 * x.sw)), borderColor: CLASS_COLORS[e.cls] || '#c9a84c', backgroundColor: CLASS_COLORS[e.cls] || '#c9a84c', tension: 0.25, pointRadius: 4 }] },
+    options: { ...chartOpts({ y: 'att' }, ctx => `${e.name}: ${ctx.parsed.y}%`), plugins: { ...chartOpts({ y: 'att' }).plugins, legend: { display: false } } } });
   const pts = raids.map((r, i) => { const x = e.raids.find(y => y.r.key === r.key); return i < e.first ? null : x ? x.s.copper / 10000 : 0; });
   drawChart('cMember', {
     type: 'bar',
     data: { labels: raids.map(r => fmtShort(r.date) + (r.size ? ' · ' + r.size + 'm' : '')), datasets: [
-      { label: e.name, data: pts.map(v => v ?? null), backgroundColor: raids.map((r, i) => e.raids.some(y => y.r.key === r.key) ? (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc' : 'rgba(208,85,58,0.35)'), order: 2 },
-      { label: 'Guild average', type: 'line', data: guildAvg.map(v => v == null ? null : v / 10000), borderColor: '#8a8f96', borderDash: [5, 4], pointRadius: 0, tension: 0.25, order: 1 }] },
-    options: chartOpts({ y: 'gold' }, (ctx) => ctx.dataset.type === 'line' ? `Guild average: ${ctx.parsed.y.toFixed(1)}g` : e.raids.some(y => y.r.key === raids[ctx.dataIndex].key) ? `${e.name}: ${ctx.parsed.y.toFixed(1)}g` : 'Absent'),
+      { label: e.name, data: pts.map(v => v ?? null), backgroundColor: raids.map((r, i) => e.raids.some(y => y.r.key === r.key) ? (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc' : 'rgba(208,85,58,0.35)'), grouped: false, barPercentage: 0.6, order: 2 },
+      // guild average: an outlined bar drawn over the player's, so you can see who's above or below it
+      { label: 'Guild average', data: guildAvg.map(v => v == null ? null : v / 10000), backgroundColor: 'rgba(138,143,150,0.12)', borderColor: '#b9bec5', borderWidth: 2, borderDash: [4, 3], grouped: false, barPercentage: 0.9, order: 1 }] },
+    options: (o => { o.plugins.legend.labels.generateLabels = ch => ch.data.datasets.map((d, i) => ({ text: d.label, fillStyle: i ? 'rgba(138,143,150,0.12)' : (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc', strokeStyle: i ? '#b9bec5' : 'transparent', lineWidth: i ? 2 : 0, fontColor: '#d9d4c7', datasetIndex: i })); return o; })(
+      chartOpts({ y: 'gold' }, (ctx) => ctx.datasetIndex === 1 ? `Guild average: ${ctx.parsed.y.toFixed(1)}g` : e.raids.some(y => y.r.key === raids[ctx.dataIndex].key) ? `${e.name}: ${ctx.parsed.y.toFixed(1)}g` : 'Absent')),
   });
 }
 
