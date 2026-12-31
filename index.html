@@ -1151,17 +1151,17 @@ function expectations(raid, pk) {
       if (!sn.d) miss.push('food'); if (!sn.w) miss.push('weapon oil/stone');
     }
     // Lower tiers of a line, where they count toward the requirements
-    if (q && elixirsCount) for (const l of q.lower) sub.push(`${l.name} → use ${l.use}`);
+    if (q && elixirsCount) for (const l of q.lower) sub.push(`${l.name} → ${l.use}`);
     // Weapons: one item however many weapons it's on (main hand + off hand = one strike)
     const wsub = new Map();
     for (const id of sn.wo || []) {
       const wn = TEMP_ENCHANTS[id] || raid.names?.['we:' + id] || '', hit = WEAPON_BETTER.find(([re]) => re.test(wn));
       if (hit) (wsub.get(hit[1]) || wsub.set(hit[1], new Set()).get(hit[1])).add(wn);
     }
-    if (wsub.size) sub.push([...wsub].map(([use, have]) => `${[...have].join(' / ')} → use ${use}`).join('; '));
+    if (wsub.size) sub.push([...wsub].map(([use, have]) => `${[...have].join(' / ')} → ${use}`).join('; '));
     if (prog && sn.pn?.length) {
       const lowers = sn.pn.map(n => [n, POTION_BETTER.find(([re]) => re.test(n))]);
-      if (lowers.every(([, h]) => h)) for (const [n, h] of lowers) sub.push(`${n} → use ${h[1]}`);
+      if (lowers.every(([, h]) => h)) for (const [n, h] of lowers) sub.push(`${n} → ${h[1]}`);
     }
     checks.push({ boss: b.n, prog, kill: !!b.k, miss, sub: [...new Set(sub)], notes });
   }
@@ -1185,7 +1185,7 @@ function flagCounts(list, none = '<span class="dim">—</span>') {
 }
 function flagHtml(x) {
   if (!x) return '';
-  const why = x.failed.map(c => `${c.boss} (${c.prog ? 'progression' : 'farm'}): ${[c.miss.length ? 'no ' + c.miss.join(', ') : '', ...c.sub].filter(Boolean).join('; ')}`).join('\n');
+  const why = x.failed.map(c => `${c.boss} (${c.prog ? 'progression' : 'farm'}): ${[c.miss.length ? 'no ' + c.miss.join(', ') : '', ...c.sub.map(t => 'Suboptimal: ' + t)].filter(Boolean).join('; ')}`).join('\n');
   if (x.grace) return `<span class="flag ok" title="${esc('Met expectations — short one consumable on fewer than 25% of the fights:\n' + why)}">✓</span>`;
   if (x.ok) return '<span class="flag ok" title="Met expectations on every boss">✓</span>';
   if (x.dismissed) return `<span class="flag ok" title="${esc('Met expectations (flag dismissed by an officer). Missed:\n' + why)}">✓*</span>`;
@@ -1205,7 +1205,7 @@ function expectationsHtml(r, pk) {
   return `<div style="margin-top:8px;"><b class="small">Expectations</b> ${flagHtml(x)}${x.grace ? ' <span class="dim small">short one consumable on fewer than 25% of the fights — counts as met</span>' : ''}
     ${!x.ok && writeToken ? `<button class="btn small ghost" style="margin-left:6px;" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(pk)}')">${x.dismissed ? 'Restore flag' : 'Dismiss flag'}</button>` : ''}
     <table class="exp-list"><tbody>${x.checks.map(c => `<tr><td>${esc(c.boss)}${c.kill ? '' : ' <span class="dim small">(not killed)</span>'}</td><td class="dim small">${c.prog ? 'progression' : 'farm'}</td>
-      <td>${c.miss.length ? `<div style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</div>` : ''}${c.sub.map(t => `<div style="color:var(--orange)">not the best: ${esc(t)}</div>`).join('')}
+      <td>${c.miss.length ? `<div style="color:var(--orange)">missing ${esc(c.miss.join(', '))}</div>` : ''}${c.sub.map(t => `<div style="color:var(--orange)">Suboptimal: ${esc(t)}</div>`).join('')}
         ${!c.miss.length && !c.sub.length ? '<span style="color:var(--green)">✓</span>' : ''}${c.notes.map(t => `<div class="dim small">${esc(t)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function logCounts() {
