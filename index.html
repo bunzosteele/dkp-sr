@@ -1395,12 +1395,20 @@ function renderMember() {
 // Compare: leaderboard + over time
 let cmp = { metric: 'gold', trend: 'gold', picked: null };
 const METRICS = { gold: ['Avg gold / raid', e => e.gold == null ? null : e.gold / 10000, 'g'], att: ['Attendance %', e => e.att, '%'], attended: ['Raids attended', e => e.attended, ''], uses: ['Avg consumables / raid', e => e.uses, ''], sweat: ['Sweatiness %', e => e.sweat == null ? null : 100 * e.sweat, '%'] };
+// Compare only: progression raids (any boss with fewer than 2 kills in earlier saved raids), farm, or both
+let phaseFilter = localStorage.getItem('phaseFilter') || 'all';
+const isProgRaid = r => (r.bosses || []).some(b => priorKills(r, b.e) < 2);
+function setPhase(p) { phaseFilter = p; localStorage.setItem('phaseFilter', p); render(); }
+function phaseFilterHtml(n) {
+  return `<div class="row" style="margin:-4px 0 12px;"><span class="dim small">Raid type:</span>${[['all', 'Both'], ['prog', 'Progression'], ['farm', 'Farm']].map(([k, l]) =>
+    `<button class="chip ${phaseFilter === k ? 'on' : ''}" onclick="setPhase('${k}')">${l}</button>`).join('')}<span class="dim small">${n} raid${n === 1 ? '' : 's'}</span></div>`;
+}
 function renderCompare() {
-  const raids = filteredRaids(), stats = memberStats(raids);
+  const raids = filteredRaids().filter(r => phaseFilter === 'all' || (phaseFilter === 'prog') === isProgRaid(r)), stats = memberStats(raids);
   if (!cmp.picked) cmp.picked = stats.sort((a, b) => b.attended - a.attended).slice(0, 5).map(e => e.key);
   const [mLabel, mFn] = METRICS[cmp.metric];
   const board = stats.filter(e => mFn(e) != null).sort((a, b) => mFn(b) - mFn(a));
-  $('main').innerHTML = `${sizeFilterHtml()}
+  $('main').innerHTML = `${sizeFilterHtml()}${phaseFilterHtml(raids.length)}
     <div class="card"><div class="row" style="justify-content:space-between;"><h2 style="margin:0;">Leaderboard</h2>
       <select onchange="cmp.metric=this.value;render()">${Object.entries(METRICS).map(([k, [l]]) => `<option value="${k}" ${cmp.metric === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="chart-box" style="height:${Math.max(220, board.length * 24 + 40)}px;"><canvas id="cBoard"></canvas></div></div>
