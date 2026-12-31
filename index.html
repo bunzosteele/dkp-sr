@@ -72,6 +72,12 @@
   .flag { font-family: 'Cinzel', serif; font-size: 11px; letter-spacing: 0.06em; border-radius: 3px; padding: 1px 6px; margin-left: 6px; white-space: nowrap; border: 1px solid; }
   .flag.no { color: var(--orange); border-color: rgba(224,160,48,0.55); } .flag.bad { color: var(--red); border-color: rgba(208,85,58,0.65); font-weight: 700; } .flag.ok { color: var(--green); border-color: rgba(76,170,110,0.45); } .flag.off { color: var(--dim); border-color: var(--border); }
   .exp-list td { padding: 3px 8px; font-size: 14px; }
+  .cat-h { font-family: 'Cinzel', serif; font-size: 14px; color: var(--gold-light); letter-spacing: 0.05em; margin: 14px 0 4px; border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+  .con-item summary { display: grid; grid-template-columns: minmax(0, 1fr) 60px 90px 110px 90px; gap: 8px; align-items: baseline; padding: 5px 4px; cursor: pointer; list-style: none; }
+  .con-item summary::-webkit-details-marker { display: none; } .con-item summary::before { content: '▸ '; color: var(--dim); } .con-item[open] summary::before { content: '▾ '; }
+  .con-item summary { grid-template-columns: 14px minmax(0, 1fr) 60px 90px 110px 90px; } .con-item summary:hover { background: rgba(255,255,255,0.03); }
+  .con-who { padding: 2px 0 8px 22px; }
+  @media (max-width: 640px) { .con-item summary { grid-template-columns: 14px minmax(0, 1fr) 44px 70px; } .con-item summary > :nth-child(3), .con-item summary > :nth-child(4) { display: none; } }
   .note { font-size: 14px; color: var(--dim); margin-top: 8px; }
   @media (max-width: 640px) { h1 { font-size: 26px; } body { font-size: 16px; } .chart-box { height: 240px; } }
 </style>
@@ -661,6 +667,20 @@ async function setItemFor(k, inputId) {
   const keep = $('msg')?.outerHTML; render(); if (keep && $('msg')) $('msg').outerHTML = keep;
 }
 // One player's consumables in one raid, priced: { copper, list: [{ key, name, n, item, each, copper }] }
+// Sections of the raid's consumable totals
+const CON_CATS = ['Flask', 'Elixir', 'Food', 'Weapon oil / stone', 'Combat potion', 'Protection potion', 'Juju & other buffs', 'Explosives', 'Other'];
+function conCategory(x) {
+  const n = String(x.name || '');
+  if (String(x.key).startsWith('we:')) return 'Weapon oil / stone';
+  if (isFlaskBuff(0, n)) return 'Flask';
+  if (isFoodBuff(0, n) || /well fed|kreeg|gordok|rumsey/i.test(n)) return 'Food';
+  if (/protection|stoneshield|free action|invulnerab|restorative/i.test(n)) return 'Protection potion';
+  if (isPotionName(n)) return 'Combat potion';
+  if (/sapper|grenade|dynamite|bomb|explosive/i.test(n)) return 'Explosives';
+  if (/juju|firewater|zanza|r\.o\.i\.d\.s|scorpok|cerebral|gizzard|lung juice|sunfruit|gift of arthas/i.test(n)) return 'Juju & other buffs';
+  if (isElixirBuff(0, n) || ELIXIRS[elixirKey(n)] || /troll's blood/i.test(n)) return 'Elixir';
+  return 'Other';
+}
 // Not counted at all (officers' call): no gold, no count, no match box, not in sweatiness
 const IGNORED = /^(noggenfogger elixir|warmed rumsey with cream)$/i;
 function spend(raid, p) {
@@ -759,7 +779,7 @@ function renderAnalyze(keepMsg) {
     const rows = Object.values(r.players).filter(p => showUnknown || (knownClass(p.cls) && present(p))).map(p => ({ p, s: spend(r, p) })).sort((a, b) => b.s.copper - a.s.copper || a.p.name.localeCompare(b.p.name));
     const total = rows.reduce((a, x) => a + x.s.copper, 0);
     const agg = {};
-    for (const { p } of rows) for (const x of spend(r, p).list) { const a = (agg[x.key] ||= { ...x, n: 0, copper: 0, users: 0 }); a.n += x.n; a.copper += x.copper; a.users++; }
+    for (const { p } of rows) for (const x of spend(r, p).list) { const a = (agg[x.key] ||= { ...x, n: 0, copper: 0, users: 0, who: [] }); a.n += x.n; a.copper += x.copper; a.users++; a.who.push({ p, n: x.n, copper: x.copper }); }
     const top = Object.values(agg).sort((a, b) => b.copper - a.copper || b.n - a.n);
     const unpriced = top.filter(x => !x.each).length;
     const multi = results.length > 1 && results.includes(r);
@@ -788,23 +808,25 @@ function renderAnalyze(keepMsg) {
         <div class="tile"><label>Est. gold spent</label><div class="v">${fmtGold(total, true)}</div></div>
         <div class="tile"><label>Avg per raider</label><div class="v">${fmtGold(rows.length ? total / rows.length : null, true)}</div></div>
       </div>
+      <details class="totals" style="margin:10px 0 14px;"><summary class="link"><b style="font-family:Cinzel,serif;color:var(--gold-light);letter-spacing:0.06em;">Total Raid Consumables</b> <span class="dim small">${top.length} kinds · ${fmtGold(total, true)}</span></summary>
+        ${CON_CATS.map(cat => { const items = top.filter(x => conCategory(x) === cat); if (!items.length) return '';
+          return `<div class="cat-h">${cat} <span class="dim small">${items.reduce((a, x) => a + x.n, 0)} used · ${fmtGold(items.reduce((a, x) => a + x.copper, 0), true)}</span></div>
+            ${items.map(x => { const i = top.indexOf(x), href = wowheadHref(x);
+              return `<details class="con-item"><summary><span class="con-name">${href ? `<a class="link" href="${href}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(x.name)}</a>` : esc(x.name)}${manualItem(x.key) ? ' <span class="dim small">(matched by hand)</span>' : x.food ? ` <span class="dim small">(priced as ${esc(x.food)})</span>` : ''}</span>
+                <span class="num">×${x.n}</span><span class="num dim">${x.users} raider${x.users === 1 ? '' : 's'}</span><span class="num dim">${x.each ? fmtGold(x.each) + ' each' : 'no price'}</span><span class="num gold">${x.copper ? fmtGold(x.copper) : '—'}</span></summary>
+                <div class="con-who">${x.who.sort((a, b) => b.n - a.n || a.p.name.localeCompare(b.p.name)).map(w => `<span class="use">${nameHtml(w.p.name, w.p.cls)} <b>×${w.n}</b>${w.copper ? `<span class="g">${fmtGold(w.copper)}</span>` : ''}</span>`).join('')}
+                  ${!x.each && writeToken ? `<div class="row" style="margin-top:6px;"><input id="map_${i}" style="width:200px;padding:4px 8px;font-size:14px;" placeholder="${isWellFed(x.name) ? 'Which food? e.g. Spicy Smoothie' : 'Item name or Wowhead id'}" onkeydown="if(event.key==='Enter')setItemFor('${esc(x.key)}','map_${i}')"><button class="btn small ghost" onclick="setItemFor('${esc(x.key)}','map_${i}')">Match</button></div>` : ''}</div></details>`; }).join('')}`; }).join('')}
+              <div class="note">Gold is an estimate at ${fmtShort(r.date)} auction house prices (US Normal, Alliance). Buffs count each time they were applied; potions, runes and explosives each cast;
+        weapon oils and stones ≈ one per 30 minutes per weapon; a buff that was already up at a boss pull counts once.
+        ${unpriced ? `${unpriced} consumable${unpriced === 1 ? ' has' : 's have'} no auction house price (dashed) and count as 0g${writeToken ? ' — open one to match it to an item (all food buffs are called “Well Fed”; hover one to see what it gave)' : ''}.` : ''}</div>
+      </details>
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
         ${rows.map(({ p, s }) => `<tr class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
           <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td>${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${fmtGold(s.copper)}</td>`)(goldVsAvg(s.copper, rows.length ? total / rows.length : 0))}</tr>
           ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${expectationsHtml(r, normalizeName(p.name))}${sweatHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
       </tbody></table></div>
       ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
-      <h2>Raid totals by consumable</h2>
-      <div class="scroll"><table><thead><tr><th>Consumable</th><th class="num">Used</th><th class="num">Raiders</th><th class="num">Price</th><th class="num">Total</th></tr></thead><tbody>
-        ${top.map((x, i) => { const href = wowheadHref(x);
-          return `<tr><td>${href ? `<a class="link" href="${href}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}${manualItem(x.key) ? ' <span class="dim small">(matched by hand)</span>' : x.food ? ` <span class="dim small">(priced as ${esc(x.food)}, the cheapest food with this bonus)</span>` : ''}
-            ${!x.each && writeToken ? `<div class="row" style="margin-top:4px;"><input id="map_${i}" style="width:200px;padding:4px 8px;font-size:14px;" placeholder="${isWellFed(x.name) ? 'Which food? e.g. Spicy Smoothie' : 'Item name or Wowhead id'}" onkeydown="if(event.key==='Enter')setItemFor('${esc(x.key)}','map_${i}')"><button class="btn small ghost" onclick="setItemFor('${esc(x.key)}','map_${i}')">Match</button></div>` : ''}</td>
-            <td class="num">${x.n}</td><td class="num dim">${x.users}</td>
-            <td class="num dim">${x.each ? fmtGold(x.each) : '—'}</td><td class="num gold">${x.copper ? fmtGold(x.copper) : '—'}</td></tr>`; }).join('')}
-      </tbody></table></div>
-      <div class="note">Gold is an estimate at ${fmtShort(r.date)} auction house prices (US Normal, Alliance). Buffs count each time they were applied; potions, runes and explosives each cast;
-        weapon oils and stones ≈ one per 30 minutes per weapon; a buff that was already up at a boss pull counts once.
-        ${unpriced ? `${unpriced} consumable${unpriced === 1 ? ' has' : 's have'} no auction house price (dashed) and count as 0g${writeToken ? ' — match them to an item in the table above (all food buffs are called “Well Fed”; hover one to see what it gave)' : ''}.` : ''}</div>
+
     </div>`;
   } else {
     html += `<div class="note" style="text-align:center;">Anyone can analyze a log. Officers with the write token can save it, which adds it to attendance and history.</div>`;
@@ -816,13 +838,26 @@ function renderAnalyze(keepMsg) {
 // ═════════════════════════════════════════════════════════════════════════════
 // History: members, their raids, charts
 // ═════════════════════════════════════════════════════════════════════════════
-function filteredRaids() { return store.raids.filter(r => sizeFilter === 'all' || String(r.size) === sizeFilter).sort((a, b) => a.start - b.start); }
-function sizeFilterHtml() {
-  return `<div class="row" style="margin-bottom:12px;"><span class="dim small">Raids:</span>${['all', '10', '20', '40'].map(s =>
-    `<button class="chip ${sizeFilter === s ? 'on' : ''}" onclick="setSize('${s}')">${s === 'all' ? 'All' : s + '-man'}</button>`).join('')}
-    <span class="dim small">${filteredRaids().length} saved</span></div>`;
+// sizeFilter: 'all' or a comma list of sizes, e.g. '10,20'
+const sizeSet = () => new Set(sizeFilter === 'all' ? [] : sizeFilter.split(','));
+function filteredRaids() { const set = sizeSet(); return store.raids.filter(r => sizeFilter === 'all' || set.has(String(r.size))).sort((a, b) => a.start - b.start); }
+// Raid size filter; with phase = true also the raid type (progression/farm) filter, right-aligned on the same row
+function sizeFilterHtml(phase = false) {
+  const n = phase ? phaseRaids(filteredRaids()).length : filteredRaids().length;
+  const set = sizeSet();
+  return `<div class="row" style="margin-bottom:12px;"><span class="dim small">Raid size:</span>${['all', '10', '20', '40'].map(s =>
+    `<button class="chip ${(s === 'all' ? sizeFilter === 'all' : set.has(s)) ? 'on' : ''}" onclick="setSize('${s}')">${s === 'all' ? 'All' : s + '-man'}</button>`).join('')}
+    <span class="dim small">${n} saved</span>
+    ${phase ? `<span class="row" style="margin-left:auto;"><span class="dim small">Raid type:</span>${[['all', 'All'], ['prog', 'Progression'], ['farm', 'Farm']].map(([k, l]) =>
+      `<button class="chip ${phaseFilter === k ? 'on' : ''}" onclick="setPhase('${k}')">${l}</button>`).join('')}</span>` : ''}</div>`;
 }
-function setSize(s) { sizeFilter = s; localStorage.setItem('sizeFilter', s); render(); }
+// 'All' clears the choice; a size toggles on/off, so several can be picked (all three, or none, = All)
+function setSize(s) {
+  const set = sizeSet();
+  if (s === 'all') set.clear(); else set.has(s) ? set.delete(s) : set.add(s);
+  sizeFilter = !set.size || set.size === 3 ? 'all' : ['10', '20', '40'].filter(x => set.has(x)).join(',');
+  localStorage.setItem('sizeFilter', sizeFilter); render();
+}
 // Per member over the filtered raids. Attendance counts from their first raid in the filter.
 // Pugs and one-off fill-ins stay out of the history: a member is listed once they've been in
 // 2+ different saved logs, or an officer turned them on (store.included). The Analyze page
@@ -1268,10 +1303,10 @@ function renderRaids() {
   const raidGold = r => presentPlayers(r).reduce((a, [, p]) => a + spend(r, p).copper, 0);
   const raidFlags = r => { const xs = presentPlayers(r).filter(([, p]) => knownClass(p.cls)).map(([k]) => expectations(r, k)); return xs.filter(x => flagLevel(x) === 'bad').length * 1000 + xs.filter(flagged).length; };
   const val = { date: r => r.start, raid: r => r.title.toLowerCase(), size: r => r.size, raiders: r => presentPlayers(r).length, kills: r => r.kills, flags: r => r.bosses ? raidFlags(r) : -1, sweat: r => raidSweat(r) ?? -1, gold: raidGold };
-  const raids = filteredRaids().slice().sort((a, b) => { const x = val[raidSort.col](a), y = val[raidSort.col](b); return (x < y ? -1 : x > y ? 1 : 0) * raidSort.dir || b.start - a.start; });
+  const raids = phaseRaids(filteredRaids()).sort((a, b) => { const x = val[raidSort.col](a), y = val[raidSort.col](b); return (x < y ? -1 : x > y ? 1 : 0) * raidSort.dir || b.start - a.start; });
   const swCol = sweatScale(raids.map(raidSweat));
   const th = (label, col, cls = '', title = '') => `<th class="sort ${cls}" onclick="setRaidSort('${col}')"${title ? ` title="${title}"` : ''}>${label}${raidSort.col === col ? (raidSort.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
-  $('main').innerHTML = `${sizeFilterHtml()}<div class="card">
+  $('main').innerHTML = `${sizeFilterHtml(true)}<div class="card">
     ${writeToken && raids.length ? `<div class="row" style="justify-content:space-between;margin-bottom:6px;"><span class="dim small">Re-import reads a log again with the current counting rules. Saved prices and raid sizes are kept.</span>
       <span class="row"><button class="btn small ghost" ${reimporting ? 'disabled' : ''} onclick="reimportAll()">Re-import all ${raids.length}</button>
       <button class="btn small ghost" ${repricing || reimporting ? 'disabled' : ''} onclick="repriceAll()" title="Price Well Fed as the cheapest matching food, Demonic Runes as Dark Runes, Blasted Lands buffs and Jujus from their quest items">Update prices</button>
@@ -1323,7 +1358,7 @@ async function reimportOne(key) {
 }
 async function reimportAll() {
   if (!writeToken || reimporting) return;
-  const list = filteredRaids().map(r => r.key);
+  const list = phaseRaids(filteredRaids()).map(r => r.key);
   if (!confirm(`Re-import all ${list.length} raids? This reads every log again and takes a little while.`)) return;
   reimporting = true; render();
   let done = 0; const failed = [];
@@ -1422,16 +1457,13 @@ const METRICS = { gold: ['Avg gold / raid', e => e.gold == null ? null : e.gold 
 let phaseFilter = localStorage.getItem('phaseFilter') || 'all';
 const isProgRaid = r => (r.bosses || []).some(b => priorKills(r, b.e) < 2);
 function setPhase(p) { phaseFilter = p; localStorage.setItem('phaseFilter', p); render(); }
-function phaseFilterHtml(n) {
-  return `<div class="row" style="margin:-4px 0 12px;"><span class="dim small">Raid type:</span>${[['all', 'Both'], ['prog', 'Progression'], ['farm', 'Farm']].map(([k, l]) =>
-    `<button class="chip ${phaseFilter === k ? 'on' : ''}" onclick="setPhase('${k}')">${l}</button>`).join('')}<span class="dim small">${n} raid${n === 1 ? '' : 's'}</span></div>`;
-}
+const phaseRaids = list => list.filter(r => phaseFilter === 'all' || (phaseFilter === 'prog') === isProgRaid(r));
 function renderCompare() {
-  const raids = filteredRaids().filter(r => phaseFilter === 'all' || (phaseFilter === 'prog') === isProgRaid(r)), stats = memberStats(raids);
+  const raids = phaseRaids(filteredRaids()), stats = memberStats(raids);
   if (!cmp.picked) cmp.picked = stats.sort((a, b) => b.attended - a.attended).slice(0, 5).map(e => e.key);
   const [mLabel, mFn] = METRICS[cmp.metric];
   const board = stats.filter(e => mFn(e) != null).sort((a, b) => mFn(b) - mFn(a));
-  $('main').innerHTML = `${sizeFilterHtml()}${phaseFilterHtml(raids.length)}
+  $('main').innerHTML = `${sizeFilterHtml(true)}
     <div class="card"><div class="row" style="justify-content:space-between;"><h2 style="margin:0;">Leaderboard</h2>
       <select onchange="cmp.metric=this.value;render()">${Object.entries(METRICS).map(([k, [l]]) => `<option value="${k}" ${cmp.metric === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="chart-box" style="height:${Math.max(220, board.length * 24 + 40)}px;"><canvas id="cBoard"></canvas></div></div>
@@ -1471,7 +1503,7 @@ function renderCompare() {
 }
 const savePicked = () => { try { localStorage.setItem('cmpPicked', JSON.stringify(cmp.picked)); } catch (_) { /* ignore */ } };
 function togglePick(k) { cmp.picked = cmp.picked.includes(k) ? cmp.picked.filter(x => x !== k) : [...cmp.picked, k]; savePicked(); render(); }
-function compareStats() { return memberStats(filteredRaids().filter(r => phaseFilter === 'all' || (phaseFilter === 'prog') === isProgRaid(r))); }
+function compareStats() { return memberStats(phaseRaids(filteredRaids())); }
 function pickPreset(kind) {
   const stats = compareStats(), fn = { gold: e => e.gold, att: e => e.att, uses: e => e.uses, sweat: e => e.sweat }[cmp.trend];
   cmp.picked = kind === 'none' ? [] : kind === 'all' ? stats.map(e => e.key) : stats.filter(e => fn(e) != null).sort((a, b) => fn(b) - fn(a)).slice(0, 5).map(e => e.key);
