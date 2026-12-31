@@ -63,6 +63,9 @@
   .pick { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
   .pick label { font-size: 14px; border: 1px solid var(--border); border-radius: 3px; padding: 2px 8px; cursor: pointer; user-select: none; }
   .pick input { display: none; } .pick label.on { border-color: var(--gold-dim); background: rgba(201,168,76,0.1); }
+  .pick-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px 14px; margin: 8px 0; }
+  .pick-groups .pick { margin: 4px 0 0; } .pick-cls { font-family: 'Cinzel', serif; font-size: 13px; letter-spacing: 0.05em; cursor: pointer; user-select: none; }
+  .pick-cls .dim { font-family: inherit; letter-spacing: 0; }
   a.link { color: var(--gold-light); cursor: pointer; text-decoration: none; } a.link:hover { text-decoration: underline; }
   footer { margin-top: 36px; border-top: 1px solid var(--border); padding-top: 14px; font-size: 14px; color: var(--dim); }
   .credit { color: var(--dim); }
@@ -1407,7 +1410,7 @@ function renderMember() {
 }
 
 // Compare: leaderboard + over time
-let cmp = { metric: 'gold', trend: 'gold', picked: null };
+let cmp = { metric: 'gold', trend: 'gold', picked: (() => { try { return JSON.parse(localStorage.getItem('cmpPicked')); } catch (_) { return null; } })() };
 const METRICS = { gold: ['Avg gold / raid', e => e.gold == null ? null : e.gold / 10000, 'g'], att: ['Attendance %', e => e.att, '%'], attended: ['Raids attended', e => e.attended, ''], uses: ['Avg consumables / raid', e => e.uses, ''], sweat: ['Sweatiness %', e => e.sweat == null ? null : 100 * e.sweat, '%'] };
 // Compare only: progression raids (any boss with fewer than 2 kills in earlier saved raids), farm, or both
 let phaseFilter = localStorage.getItem('phaseFilter') || 'all';
@@ -1428,7 +1431,14 @@ function renderCompare() {
       <div class="chart-box" style="height:${Math.max(220, board.length * 24 + 40)}px;"><canvas id="cBoard"></canvas></div></div>
     <div class="card"><div class="row" style="justify-content:space-between;"><h2 style="margin:0;">Over time</h2>
       <select onchange="cmp.trend=this.value;render()"><option value="gold" ${cmp.trend === 'gold' ? 'selected' : ''}>Gold per raid</option><option value="att" ${cmp.trend === 'att' ? 'selected' : ''}>Attendance % (running)</option><option value="uses" ${cmp.trend === 'uses' ? 'selected' : ''}>Consumables per raid</option><option value="sweat" ${cmp.trend === 'sweat' ? 'selected' : ''}>Sweatiness %</option></select></div>
-      <div class="pick">${stats.sort((a, b) => a.name.localeCompare(b.name)).map(e => `<label class="${cmp.picked.includes(e.key) ? 'on' : ''}" style="color:${CLASS_COLORS[e.cls] || 'var(--text)'}"><input type="checkbox" ${cmp.picked.includes(e.key) ? 'checked' : ''} onchange="togglePick('${e.key}')">${esc(e.name)}</label>`).join('')}</div>
+      <div class="row" style="margin-top:8px;"><span class="dim small">Pick:</span>
+        <button class="chip" onclick="pickPreset('top')">Top 5 by ${esc({ gold: 'gold', att: 'attendance', uses: 'consumables', sweat: 'sweatiness' }[cmp.trend])}</button>
+        <button class="chip" onclick="pickPreset('all')">Everyone</button><button class="chip" onclick="pickPreset('none')">Clear</button>
+        <span class="dim small">${cmp.picked.filter(k => stats.some(e => e.key === k)).length} picked</span></div>
+      <div class="pick-groups">${Object.entries(stats.reduce((m, e) => { (m[e.cls || 'Unknown'] ||= []).push(e); return m; }, {})).sort(([a], [b]) => a.localeCompare(b)).map(([cls, list]) => {
+        const on = list.filter(e => cmp.picked.includes(e.key)).length;
+        return `<div><div class="pick-cls" style="color:${CLASS_COLORS[cls] || 'var(--text)'}" onclick="pickClass('${esc(cls)}')" title="Pick or clear every ${esc(cls)}">${esc(cls)} <span class="dim small">${on}/${list.length}</span></div>
+          <div class="pick">${list.sort((a, b) => a.name.localeCompare(b.name)).map(e => `<label class="${cmp.picked.includes(e.key) ? 'on' : ''}" style="color:${CLASS_COLORS[e.cls] || 'var(--text)'}"><input type="checkbox" ${cmp.picked.includes(e.key) ? 'checked' : ''} onchange="togglePick('${e.key}')">${esc(e.name)}</label>`).join('')}</div></div>`; }).join('')}</div>
       <div class="chart-box"><canvas id="cTrend"></canvas></div>
       <div class="note">Pick members to compare. Gaps are raids they missed.</div></div>`;
   drawChart('cBoard', { type: 'bar', data: { labels: board.map(e => e.name), datasets: [{ label: mLabel, data: board.map(mFn), backgroundColor: board.map(e => (CLASS_COLORS[e.cls] || '#c9a84c') + 'cc') }] },
@@ -1453,7 +1463,19 @@ function renderCompare() {
       }) })) },
     options: chartOpts({ y: cmp.trend }, ctx => `${ctx.dataset.label}: ${fmtMetric(cmp.trend, ctx.parsed.y)}`) });
 }
-function togglePick(k) { cmp.picked = cmp.picked.includes(k) ? cmp.picked.filter(x => x !== k) : [...cmp.picked, k]; render(); }
+const savePicked = () => { try { localStorage.setItem('cmpPicked', JSON.stringify(cmp.picked)); } catch (_) { /* ignore */ } };
+function togglePick(k) { cmp.picked = cmp.picked.includes(k) ? cmp.picked.filter(x => x !== k) : [...cmp.picked, k]; savePicked(); render(); }
+function compareStats() { return memberStats(filteredRaids().filter(r => phaseFilter === 'all' || (phaseFilter === 'prog') === isProgRaid(r))); }
+function pickPreset(kind) {
+  const stats = compareStats(), fn = { gold: e => e.gold, att: e => e.att, uses: e => e.uses, sweat: e => e.sweat }[cmp.trend];
+  cmp.picked = kind === 'none' ? [] : kind === 'all' ? stats.map(e => e.key) : stats.filter(e => fn(e) != null).sort((a, b) => fn(b) - fn(a)).slice(0, 5).map(e => e.key);
+  savePicked(); render();
+}
+function pickClass(cls) {
+  const keys = compareStats().filter(e => (e.cls || 'Unknown') === cls).map(e => e.key), all = keys.every(k => cmp.picked.includes(k));
+  cmp.picked = all ? cmp.picked.filter(k => !keys.includes(k)) : [...new Set([...cmp.picked, ...keys])];
+  savePicked(); render();
+}
 const fmtMetric = (m, v) => m === 'gold' ? v.toFixed(1) + 'g' : m === 'att' || m === 'sweat' ? Math.round(v) + '%' : (Math.round(v * 10) / 10).toString();
 const axis = m => ({ beginAtZero: true, max: m === 'att' || m === 'sweat' ? 100 : undefined, ticks: { color: '#8a8f96', callback: v => m === 'gold' ? v + 'g' : m === 'att' || m === 'sweat' ? v + '%' : v }, grid: { color: 'rgba(255,255,255,0.06)' } });
 function chartOpts({ y }, label) {
