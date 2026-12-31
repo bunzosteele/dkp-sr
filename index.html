@@ -256,18 +256,22 @@ function ciSnap(e, nameOf, isConsumable) {
   return fl;
 }
 
-// Warcraft Logs' pull snapshot sometimes leaves out a buff that was up (seen with WoW Forever's own
-// spells, e.g. Elixir of the Whale): it then only shows up fading mid-fight. So a consumable also
-// counts as up at the pull when its next event after the pull is a fade/refresh within one duration,
-// or its last event before the pull applied/refreshed it less than one duration earlier.
-function activeAtPull(sn, evs, pull, nameOf) {
+// Warcraft Logs' pull snapshot leaves out many buffs that were up — systematically for most of WoW
+// Forever's own consumables (Greater Mageblood, Greater Cleric's, Whale, Elemental Purging… audit Dec 31),
+// now and then for others. Such a buff only shows up fading mid-fight. So a consumable also counts as
+// up at the pull when:
+//   • its first event in this fight is a fade or refresh (it was on before the pull: any consumable), or
+//   • its next event after the pull is a fade/refresh within one duration (a later fight), or
+//   • its last event before the pull applied/refreshed it less than one duration earlier.
+function activeAtPull(sn, evs, pull, nameOf, end = pull) {
   const out = { ...sn, cb: [...(sn.cb || [])], x: [...(sn.x || [])], pre: [...(sn.pre || [])] }, have = new Set(out.cb);
   for (const [aid, list] of evs) {
     const name = nameOf(aid); if (!name || have.has(name)) continue;
-    const dur = buffMinutes(aid, name) * 60e3; if (!dur) continue;
+    const dur = buffMinutes(aid, name) * 60e3;
     const real = list.filter(o => o.kind !== 'snap');
     const next = real.find(o => o.t >= pull), prev = [...real].reverse().find(o => o.t < pull);
-    const up = (next && next.kind !== 'applybuff' && next.t - pull <= dur) || (prev && prev.kind !== 'removebuff' && pull - prev.t <= dur);
+    const inFight = next && next.t <= end && next.kind !== 'applybuff';
+    const up = inFight || (dur && ((next && next.kind !== 'applybuff' && next.t - pull <= dur) || (prev && prev.kind !== 'removebuff' && pull - prev.t <= dur)));
     if (!up) continue;
     have.add(name); out.cb.push(name);
     if (isFlaskBuff(aid, name)) { out.f = 1; out.fn = name; continue; }
@@ -473,7 +477,7 @@ async function readReport({ code, site }, progress) {
       const pp = {};
       for (const id of f.friendlyPlayers) {
         const sn0 = snaps.get(f.id + ':' + id), a = actors.get(id); if (!sn0 || !a) continue;
-        const sn = activeAtPull(sn0, evBy.get(id) || [], f.startTime, aid => KNOWN_BUFFS[aid] || abil.get(aid) || '');
+        const sn = activeAtPull(sn0, evBy.get(id) || [], f.startTime, aid => KNOWN_BUFFS[aid] || abil.get(aid) || '', f.endTime);
         const pn = [...new Set([...(potNames.get(f.id + ':' + id) || []), ...(sn.pre || [])])]; const { pre, ...rest } = sn; void pre;
         pp[normalizeName(baseName(a.name))] = { ...rest, p: pn.length ? 1 : 0, pn };
       }
