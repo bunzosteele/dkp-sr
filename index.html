@@ -265,8 +265,9 @@ function ciSnap(e, nameOf, isConsumable) {
 //   • its last event before the pull applied/refreshed it less than one duration earlier.
 // Benefit of the doubt (officers' rule): for a consumable the snapshot can't be trusted with (it was seen
 // leaving it out in this log, or it's a WoW Forever spell the snapshot never lists), a raider who used it
-// that night gets credit at a pull unless something says otherwise: it faded or dropped on death before
-// the pull (last event before it), or they first drank it partway into that fight.
+// that night gets credit at a pull unless they first drank it partway into that fight. A fade or a death
+// before the pull is NOT held against them: re-drinks between pulls never show in the log (a wipe drops
+// every elixir, and the kill pull after it would otherwise always look bare).
 function activeAtPull(sn, evs, pull, nameOf, end = pull, untrusted = new Set()) {
   const out = { ...sn, cb: [...(sn.cb || [])], x: [...(sn.x || [])], pre: [...(sn.pre || [])] }, have = new Set(out.cb);
   for (const [aid, list] of evs) {
@@ -275,7 +276,7 @@ function activeAtPull(sn, evs, pull, nameOf, end = pull, untrusted = new Set()) 
     const real = list.filter(o => o.kind !== 'snap');
     const next = real.find(o => o.t >= pull), prev = [...real].reverse().find(o => o.t < pull);
     const inFight = next && next.t <= end && next.kind !== 'applybuff';
-    const benefit = untrusted.has(aid) && !isPotionName(name) && real.length && !(prev && prev.kind === 'removebuff') && !(next && next.t <= end && next.kind === 'applybuff');
+    const benefit = untrusted.has(aid) && !isPotionName(name) && real.length && !(next && next.t <= end && next.kind === 'applybuff');
     const up = inFight || benefit || (dur && ((next && next.kind !== 'applybuff' && next.t - pull <= dur) || (prev && prev.kind !== 'removebuff' && pull - prev.t <= dur)));
     if (!up) continue;
     have.add(name); out.cb.push(name);
