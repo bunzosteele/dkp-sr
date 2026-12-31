@@ -657,7 +657,7 @@ function renderAnalyze(keepMsg) {
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
         ${rows.map(({ p, s }) => `<tr class="click" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
           <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td><td class="num gold">${fmtGold(s.copper)}</td></tr>
-          ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${sweatHtml(r, normalizeName(p.name))}${expectationsHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
+          ${openDbg.has(normalizeName(p.name)) ? `<tr><td colspan="3">${expectationsHtml(r, normalizeName(p.name))}${sweatHtml(r, normalizeName(p.name))}${r.dbg ? dbgHtml(r, p, s) : ''}</td></tr>` : ''}`).join('')}
       </tbody></table></div>
       ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
       <h2>Raid totals by consumable</h2>
@@ -831,12 +831,44 @@ function sweatFor(raid, b, pk) {
   const bm = store.bench[benchKey(b.e, p.cls, p.spec, raid.size)];
   if (!bm || !bm.slots || !Object.keys(bm.slots).length) return null;
   const mine = consumeSlots(sn), got = [];
-  let sum = 0;
+  let sum = 0, gold = 0, goldMax = 0;
   for (const [k, want] of Object.entries(bm.slots)) {
     const have = mine[k], credit = !have ? 0 : have.v >= want ? 1 : 0.5;
     sum += credit; got.push({ label: slotLabel(k, bm.names?.[k]), top: bm.names?.[k] || '', credit, have: have?.name || '' });
+    // Gold: what one of each effect up at the pull is worth (no re-drinks), capped at what the top used in that slot
+    const bp = sweatPrice(raid, bm.names?.[k]); if (!bp) continue;
+    const mp = !have ? 0 : sweatPrice(raid, have.name) ?? credit * bp;
+    gold += Math.min(mp, bp); goldMax += bp;
   }
-  return { score: sum / got.length, got, n: bm.n, boss: b.n };
+  const items = sum / got.length, gp = goldMax ? gold / goldMax : null;
+  return { score: gp == null ? items : (items + gp) / 2, items, gold: gp, got, n: bm.n, boss: b.n };
+}
+// Price of one consumable by its buff/item name at the raid's date: from the raid's own frozen prices
+// if someone in the raid used it, else from raid.sp (looked up when benchmarks are fetched). null = unknown.
+function sweatPrice(raid, name) {
+  if (!name) return null;
+  const n = normalizeName(name);
+  for (const [k, nm] of Object.entries(raid.names || {})) if (normalizeName(nm) === n) { const it = manualItem(k)?.id || raid.items?.[k]; const c = it ? raid.prices?.[it] : null; if (c) return c; }
+  return raid.sp?.[n] || null;
+}
+async function priceSweat(raids, progress) {
+  let changed = 0;
+  for (const r of raids) {
+    const names = new Set();
+    for (const b of r.bosses || []) for (const [pk, sn] of Object.entries(b.p || {})) {
+      const p = r.players[pk]; if (!p?.spec) continue;
+      const bm = store.bench[benchKey(b.e, p.cls, p.spec, r.size)]; if (!bm?.slots) continue;
+      for (const k of Object.keys(bm.slots)) names.add(bm.names?.[k]);
+      for (const x of Object.values(consumeSlots(sn))) names.add(x.name);
+    }
+    const todo = [...names].filter(n => n && !isWellFed(n) && !/^weapon enhancement/i.test(n) && sweatPrice(r, n) == null && !(normalizeName(n) in (r.sp || {})));
+    if (!todo.length) continue;
+    progress?.(`Pricing ${todo.length} consumable${todo.length === 1 ? '' : 's'} for ${r.title}…`);
+    r.sp ||= {};
+    await pool(todo, 4, async n => { let c = 0; try { const it = await itemByName(n); if (it) c = await priceOn(it, r.date) || 0; } catch (_) { /* unpriced */ } r.sp[normalizeName(n)] = c; });
+    changed++;
+  }
+  return changed;
 }
 // A raid → average over its bosses that have a benchmark
 function sweatRaid(raid, pk) {
@@ -858,10 +890,10 @@ function sweatScale(values) {
 }
 function sweatHtml(r, pk) {
   const s = sweatRaid(r, pk), p = r.players?.[pk];
-  if (!s) return p && !p.spec ? '<div class="dim small" style="margin-bottom:8px;">Sweatiness: no spec for this raider (re-import the raid).</div>' : '';
-  return `<div style="margin-bottom:10px;"><b>Sweatiness ${sweatPct(s.score)}</b> <span class="dim small">vs the world's top ${p.spec} ${p.cls}s on each boss</span>
-    <table class="exp-list"><tbody>${(col => s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${col(x.score)}">${sweatPct(x.score)}</td>
-      <td class="small">${x.got.filter(g => g.credit < 1).map(g => `<div style="color:var(--orange)">${g.credit ? 'lower tier' : 'missing'}: ${esc(g.label)}${g.top && g.top !== g.label ? ` <span class="dim">(top used ${esc(g.top)}${g.have ? `, you ${esc(g.have)}` : ''})</span>` : g.have ? ` <span class="dim">(you ${esc(g.have)})</span>` : ''}</div>`).join('') || '<span style="color:var(--green)">everything the top players used ✓</span>'}</td></tr>`).join(''))(sweatScale(s.per.map(x => x.score)))}</tbody></table></div>`;
+  if (!s) return p && !p.spec ? '<div class="dim small" style="margin-top:8px;">Sweatiness: no spec for this raider (re-import the raid).</div>' : '';
+  return `<details style="margin-top:10px;"><summary class="link"><b>Sweatiness ${sweatPct(s.score)}</b> <span class="dim small">vs the world's top ${esc(p.spec)} ${esc(p.cls)}s on each boss — half items matched, half gold value matched</span></summary>
+    <table class="exp-list"><tbody>${(col => s.per.map(x => `<tr><td>${esc(x.boss)}</td><td style="color:${col(x.score)};white-space:nowrap;">${sweatPct(x.score)}<div class="dim small">items ${sweatPct(x.items)} · gold ${x.gold == null ? '—' : sweatPct(x.gold)}</div></td>
+      <td class="small">${x.got.filter(g => g.credit < 1).map(g => `<div style="color:var(--orange)">${g.credit ? 'lower tier' : 'missing'}: ${esc(g.label)}${g.top && g.top !== g.label ? ` <span class="dim">(top used ${esc(g.top)}${g.have ? `, you ${esc(g.have)}` : ''})</span>` : g.have ? ` <span class="dim">(you ${esc(g.have)})</span>` : ''}</div>`).join('') || '<span style="color:var(--green)">everything the top players used ✓</span>'}</td></tr>`).join(''))(sweatScale(s.per.map(x => x.score)))}</tbody></table></details>`;
 }
 
 // Fetching a benchmark (officers: the Worker only relays rankings lookups for the write token)
@@ -929,6 +961,7 @@ async function fillBench(raids, refresh, progress) {
     }
     if (unsaved >= 3) await flush();
   }
+  unsaved += await priceSweat(raids, progress);
   await flush();
   return need.length;
 }
@@ -936,7 +969,12 @@ let benching = false;
 async function benchAll(refresh) {
   if (!writeToken || benching) return;
   const raids = filteredRaids(), n = benchNeeded(raids, refresh).length;
-  if (!n) return setMsg('Every saved raid already has its sweatiness benchmarks.', 'ok');
+  if (!n) {
+    benching = true; render();
+    try { const c = await priceSweat(raids, t => setMsg(esc(t), 'busy')); if (c) await saveStore(); benching = false; render(); setMsg(`Every saved raid already has its sweatiness benchmarks${c ? `; priced the benchmark consumables for ${c} raid${c === 1 ? '' : 's'}` : ''}.`, 'ok'); }
+    catch (e) { benching = false; render(); setMsg(esc(e.message), 'err'); }
+    return;
+  }
   if (!confirm(`${refresh ? 'Re-fetch' : 'Fetch'} ${n} benchmark${n === 1 ? '' : 's'} (top 10 of a spec on a boss)? Each one reads about 10 logs, so this can take a while.`)) return;
   benching = true; render();
   try { await fillBench(raids, refresh, t => setMsg(esc(t), 'busy')); benching = false; render(); setMsg(`Sweatiness benchmarks saved (${n}).`, 'ok'); }
