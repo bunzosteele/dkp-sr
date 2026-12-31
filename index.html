@@ -1120,8 +1120,8 @@ function expectations(raid, pk) {
   const short = c => c.miss.reduce((a, m) => a + (/^2 elixirs$/.test(m) ? 2 : 1), 0) + c.sub.length;
   const grace = failed.length > 0 && failed.every(c => short(c) === 1) && failed.length < 0.25 * checks.length;
   const ok = !failed.length || grace;
-  // Way off: more than half the fights short 2+ consumables, or more than 75% of fights short any
-  const bad = !ok && (failed.filter(c => short(c) >= 2).length > 0.5 * checks.length || failed.length > 0.75 * checks.length);
+  // Way off: short on more than half the fights, and short 2+ consumables on at least one of them
+  const bad = !ok && failed.length > 0.5 * checks.length && failed.some(c => short(c) >= 2);
   return { ok, grace, bad, level: ok ? 'ok' : bad ? 'bad' : 'warn', checks, failed, dismissed: !!raid.dismissed?.[pk] };
 }
 const flagged = x => x && !x.ok && !x.dismissed;
