@@ -1155,9 +1155,9 @@ function expectations(raid, pk) {
   }
   if (!checks.length) return null;
   const failed = checks.filter(c => c.miss.length || c.sub.length);
-  // Strikes per fight: 1 per missing consumable ("2 elixirs" = 2), ½ per lower-tier one.
+  // Strikes per fight: 1 per missing consumable ("2 elixirs" = 2), ½ for a missing combat potion, ½ per lower-tier one.
   // Grace: at most 1 strike on fewer than 25% of the raid's checked fights still counts as met.
-  const short = c => c.miss.reduce((a, m) => a + (/^2 elixirs$/.test(m) ? 2 : 1), 0) + 0.5 * c.sub.length;
+  const short = c => c.miss.reduce((a, m) => a + (/^2 elixirs$/.test(m) ? 2 : /^combat potion$/.test(m) ? 0.5 : 1), 0) + 0.5 * c.sub.length;
   const grace = failed.length > 0 && failed.every(c => short(c) <= 1) && failed.length < 0.25 * checks.length;
   const ok = !failed.length || grace;
   // Way off: short on more than half the fights, and 2+ strikes on at least one of them
