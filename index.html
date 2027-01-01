@@ -813,7 +813,7 @@ async function deleteRaid(key) {
   render();
 }
 const openDbg = new Set();
-function toggleDbg(k) { openDbg.has(k) ? openDbg.delete(k) : openDbg.add(k); renderAnalyze(); }
+function toggleDbg(k) { openDbg.has(k) ? openDbg.delete(k) : openDbg.add(k); syncHash(false); renderAnalyze(); }
 function dbgHtml(r, p, s) {
   const pk = normalizeName(p.name);
   const rows = s.list.map(x => {
@@ -828,7 +828,7 @@ function dbgHtml(r, p, s) {
   return `<div style="border-left:2px solid var(--gold-dim);padding-left:10px;"><table><thead><tr><th>Consumable</th><th class="num">Counted</th><th>From</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="dim">Nothing detected.</td></tr>'}</tbody></table>
     <div class="dim small">Raid window: ${Math.round(r.dbg.from / 60e3)}–${Math.round(r.dbg.to / 60e3)} min into the log.</div></div>`;
 }
-function pickResult(i) { current = results[i]; renderAnalyze(); }
+function pickResult(i) { current = results[i]; syncHash(false); renderAnalyze(); }
 function setCurrentSize(v) { if (current) { current.size = +v; renderAnalyze(); } }
 
 function renderAnalyze(keepMsg) {
@@ -855,7 +855,7 @@ function renderAnalyze(keepMsg) {
     </div>`;
     html += `<div class="card">
       <div class="row" style="justify-content:space-between;">
-        <div><div style="font-family:Cinzel,serif;font-size:20px;color:var(--gold-light);">${esc(r.title)}</div>
+        <div><div style="font-family:Cinzel,serif;font-size:20px;color:var(--gold-light);">${esc(r.title)} ${linkBtn()}</div>
           <div class="dim">${fmtDate(r.date)} · ${esc(r.zone)} · ${r.kills} boss${r.kills === 1 ? '' : 'es'} killed${r.span ? ` · ${Math.round((r.span[1] - r.span[0]) / 60e3)} min` : ''} · <a class="link" href="https://${r.site}.warcraftlogs.com/reports/${r.code}" target="_blank" rel="noopener">log ↗</a></div></div>
         <div class="row">
           <label class="small dim">Raid size <select onchange="setCurrentSize(this.value)" ${saved && !writeToken ? 'disabled' : ''}>${[10, 20, 40].map(s => `<option ${r.size === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
@@ -1505,7 +1505,54 @@ async function reimportAll() {
   reimporting = false; render();
   setMsg(`Re-imported ${done} of ${list.length} raids.${failed.length ? ' Problems: ' + failed.map(esc).join(' · ') : ''}`, failed.length ? 'err' : 'ok');
 }
-function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; history.replaceState(null, '', '#log=' + r.code); view = 'analyze'; render(); derivedForView(results); }
+// ── Links ──
+// #raids  #members  #compare  #log=CODE (a Warcraft Logs report)  #raid=KEY[&p=raider] (one saved raid,
+// optionally with a raider expanded)  #member=KEY[&raid=KEY] (a raider's page, optionally with a raid open).
+// The address bar follows what's on screen, so it can be copied and posted; Back/Forward work.
+function hashFor() {
+  if (view === 'member' && memberKey) { const r = [...openMemberRaid].pop(); return '#member=' + encodeURIComponent(memberKey) + (r ? '&raid=' + encodeURIComponent(r) : ''); }
+  if (view === 'analyze') {
+    if (!current) return '#';
+    const p = [...openDbg].pop(), saved = store.raids.some(r => r.key === current.key);
+    return (saved ? '#raid=' + encodeURIComponent(current.key) : '#log=' + current.code) + (p ? '&p=' + encodeURIComponent(p) : '');
+  }
+  return '#' + view;
+}
+let routing = false;
+function syncHash(push = true) {
+  if (routing) return;
+  const h = hashFor(); if (h === (location.hash || '#')) return;
+  history[push ? 'pushState' : 'replaceState'](null, '', h === '#' ? location.pathname + location.search : h);
+}
+function copyLink(btn) {
+  const url = location.href.split('#')[0] + hashFor();
+  const done = () => { if (btn) { const t = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = t; }, 1500); } };
+  (navigator.clipboard?.writeText(url) || Promise.reject()).then(done, () => prompt('Copy this link:', url));
+}
+const linkBtn = () => `<button class="btn small ghost" onclick="event.stopPropagation();copyLink(this)" title="Copy a link to exactly this view">🔗 Copy link</button>`;
+async function route(h) {
+  routing = true;
+  try {
+    const [head, ...rest] = String(h || '').split('&');
+    const q = Object.fromEntries(rest.map(x => x.split('=').map(decodeURIComponent)));
+    const [k, v0] = head.split('='), v = v0 ? decodeURIComponent(v0) : '';
+    const clone = r => JSON.parse(JSON.stringify(r));
+    if (k === 'member' && v) { memberKey = v; view = 'member'; openMemberRaid.clear(); if (q.raid) openMemberRaid.add(q.raid); }
+    else if ((k === 'raid' || k === 'log') && v) {
+      const one = k === 'raid' ? store.raids.find(r => r.key === v) : null, code = one ? one.code : v;
+      const saved = store.raids.filter(r => r.code === code);
+      view = 'analyze'; openDbg.clear(); if (q.p) openDbg.add(q.p);
+      if (saved.length) { results = saved.map(clone); current = results.find(r => r.key === (one?.key)) || results[0]; skippedZones = []; derivedForView(results); }
+      else if (k === 'log') { render(); routing = false; $('link').value = code; return analyze(); }
+    }
+    else if (['raids', 'members', 'compare'].includes(k)) view = k;
+    else if (!k) view = 'analyze';
+    render();
+    if (q.p || q.raid) setTimeout(() => document.querySelector('tr.open')?.scrollIntoView({ block: 'center' }), 50);
+  } finally { routing = false; }
+}
+window.addEventListener('popstate', () => route(location.hash.slice(1)));
+function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; view = 'analyze'; openDbg.clear(); syncHash(); render(); window.scrollTo(0, 0); derivedForView(results); }
 
 // Attendance dots: a row per raid size (40 / 20 / 10), a column per lockout week (last 8)
 function dotGrid(e, mine, raids) {
@@ -1546,9 +1593,9 @@ function renderMembers() {
       <td><span class="tag">${hiddenReason(e.key)}</span></td><td class="dim small">${e.raids.map(x => `${fmtShort(x.r.date)} ${esc(x.r.zone)}`).join(', ')}</td>
       <td class="num">${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}</td></tr>`).join('')}</tbody></table></div></details></div>` : ''}`;
 }
-function openMember(k) { memberKey = k; view = 'member'; openMemberRaid.clear(); render(); }
+function openMember(k) { memberKey = k; view = 'member'; openMemberRaid.clear(); syncHash(); render(); window.scrollTo(0, 0); }
 const openMemberRaid = new Set();
-function toggleMemberRaid(k) { openMemberRaid.has(k) ? openMemberRaid.delete(k) : openMemberRaid.add(k); const y = window.scrollY; render(); window.scrollTo(0, y); }
+function toggleMemberRaid(k) { openMemberRaid.has(k) ? openMemberRaid.delete(k) : openMemberRaid.add(k); syncHash(false); const y = window.scrollY; render(); window.scrollTo(0, y); }
 
 function renderMember() {
   const raids = filteredRaids(), e = memberStats(raids, { all: true }).find(x => x.key === memberKey), listed = listedSet();
@@ -1558,7 +1605,7 @@ function renderMember() {
   const totals = {};
   for (const x of e.raids) for (const u of x.s.list) { const t = (totals[u.key] ||= { ...u, n: 0, copper: 0 }); t.n += u.n; t.copper += u.copper; }
   $('main').innerHTML = `${sizeFilterHtml()}
-    <div class="card"><a class="link" onclick="go('members')">← Members</a>
+    <div class="card"><div class="row" style="justify-content:space-between;"><a class="link" onclick="go('members')">← Members</a>${linkBtn()}</div>
       <div style="font-family:Cinzel,serif;font-size:24px;margin-top:6px;">${nameHtml(e.name, e.cls)} <span class="dim" style="font-size:15px;">${esc(e.cls || '')}</span>
         ${!listed.has(e.key) ? `<span class="tag">hidden — ${hiddenReason(e.key)}</span> ${writeToken ? `<button class="btn small ghost" onclick="toggleInclude('${e.key}')">Add to members</button>` : ''}` : ''}</div>
       <div class="tiles">
@@ -1679,7 +1726,7 @@ function drawChart(id, cfg) {
 // ═════════════════════════════════════════════════════════════════════════════
 // Page
 // ═════════════════════════════════════════════════════════════════════════════
-function go(v) { view = v; if (v !== 'analyze') history.replaceState(null, '', '#' + v); else if (current) history.replaceState(null, '', '#log=' + current.code); else history.replaceState(null, '', '#'); render(); }
+function go(v) { view = v; syncHash(); render(); }
 function render() {
   Object.values(charts).forEach(c => c.destroy()); for (const k in charts) delete charts[k];
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === (view === 'member' ? 'members' : view)));
@@ -1719,13 +1766,11 @@ async function setToken(t) {
     if (cfg.page_title) document.title = cfg.page_title;
   } catch (e) { console.warn('config.json missing', e); }
   const h = location.hash.slice(1);
-  view = h.startsWith('log=') ? 'analyze' : ['raids', 'members', 'compare'].includes(h) ? h : 'analyze';
+  view = ['raids', 'members', 'compare'].includes(h) ? h : 'analyze';
   render();
   try { await loadStore(); } catch (e) { setMsg(esc(e.message), 'err'); }
-  if (h.startsWith('log=')) { const code = h.slice(4), saved = store.raids.filter(r => r.code === code);
-    if (saved.length) { results = saved.map(r => JSON.parse(JSON.stringify(r))); current = results[0]; derivedForView(results); } else { render(); $('link').value = code; return analyze(); } }
-  render();
   autoReprice();
+  await route(h);
 })();
 </script>
 </body>
