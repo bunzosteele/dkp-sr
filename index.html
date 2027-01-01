@@ -1049,8 +1049,8 @@ function consensus(list) {
   for (const [k, xs] of Object.entries(tally)) {
     if (xs.length * 2 < n) continue;
     xs.sort((a, b) => b.v - a.v);
-    slots[k] = xs[Math.floor((xs.length - 1) / 2)].v;   // the median tier among the players who used it
-    const cnt = {}; for (const x of xs) cnt[x.name] = (cnt[x.name] || 0) + 1;
+    slots[k] = xs[0].v;   // the best tier any of them used (top players are expected to use the best)
+    const cnt = {}; for (const x of xs) if (x.v === xs[0].v) cnt[x.name] = (cnt[x.name] || 0) + 1;
     names[k] = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
   }
   return { slots, names, n };
@@ -1143,17 +1143,35 @@ async function topParses(e, cls, spec, size, metric, site) {
   const rk = d.worldData?.encounter?.characterRankings;
   return (rk?.rankings || []).filter(x => x.report?.code).slice(0, 10);
 }
+// A top player's consumables at the ranked pull. Same rules as our raiders: the pull snapshot, plus their
+// buff events across the whole log (the snapshot leaves out many WoW Forever consumables, and top players
+// rarely die, so a fade is often the only trace), with the benefit of the doubt for untrusted ones.
 async function benchSnap(entry, site) {
-  const { code, fightID } = entry.report;
-  const d = (await wcl(`query($c:String!,$f:[Int],$x:String){ reportData{ report(code:$c){
+  const { code, fightID } = entry.report, nm = String(entry.name).replace(/"/g, '');
+  const d = (await wcl(`query($c:String!,$f:[Int],$x:String,$y:String){ reportData{ report(code:$c){
+      fights(fightIDs:$f){ id startTime endTime }
       masterData{ actors(type:"Player"){ id name } abilities{ gameID name } }
       ci: events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:200){ data }
-      casts: events(dataType:Casts, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000, filterExpression:$x){ data } } } }`,
-    { c: code, f: [fightID], x: `source.name = "${String(entry.name).replace(/"/g, '')}" and type = "cast"` }, site)).reportData.report;
+      casts: events(dataType:Casts, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000, filterExpression:$x){ data }
+      bf: events(dataType:Buffs, startTime:0, endTime:999999999999, limit:10000, filterExpression:$y){ data } } } }`,
+    { c: code, f: [fightID], x: `source.name = "${nm}" and type = "cast"`, y: `target.name = "${nm}" and type in ("applybuff","refreshbuff","removebuff")` }, site)).reportData.report;
   const actor = d.masterData.actors.find(a => baseName(a.name) === baseName(entry.name)); if (!actor) return null;
   const abil = new Map((d.masterData.abilities || []).map(a => [a.gameID, a.name]));
   const e = d.ci.data.find(x => x.sourceID === actor.id); if (!e) return null;
-  const sn = ciSnap(e, id => abil.get(id), (id, n) => isBuffConsumable(id, n));
+  const fight = d.fights?.[0];
+  const nameOf = id => KNOWN_BUFFS[id] || abil.get(id) || '';
+  let sn = ciSnap(e, id => abil.get(id), (id, n) => isBuffConsumable(id, n));
+  if (fight) {
+    const obs = new Map();
+    for (const b of d.bf?.data || []) { if (b.targetID !== actor.id || !isBuffConsumable(b.abilityGameID, nameOf(b.abilityGameID))) continue; (obs.get(b.abilityGameID) || obs.set(b.abilityGameID, []).get(b.abilityGameID)).push({ t: b.timestamp, kind: b.type }); }
+    const inCi = new Set((e.auras || []).map(a => a.ability ?? a.abilityGameID)), untrusted = new Set();
+    for (const [aid, list] of obs) {
+      if (inCi.has(aid)) continue;
+      const first = list.find(o => o.t >= fight.startTime && o.t <= fight.endTime);
+      if (aid >= 1e6 || (first && first.kind !== 'applybuff')) untrusted.add(aid);
+    }
+    sn = activeAtPull(sn, [...obs], fight.startTime, nameOf, fight.endTime, untrusted);
+  }
   const pn = new Set(sn.pre);
   for (const c of d.casts.data) { const n = KNOWN_CASTS[c.abilityGameID] || KNOWN_BUFFS[c.abilityGameID] || abil.get(c.abilityGameID) || ''; if (isPotionName(n)) pn.add(n); }
   sn.pn = [...pn];
@@ -1165,16 +1183,18 @@ async function buildBench(e, cls, spec, size, role, site, progress) {
   let rate = null;
   await pool(top, 2, async t => { if (rate) return; try { const sl = await benchSnap(t, site); if (sl) list.push(sl); } catch (err) { if (err.rate) rate = err; /* else: a private or broken log, skip it */ } progress?.(); });
   if (rate) throw rate;   // don't keep a half-read benchmark
-  if (list.length < 3) return { slots: {}, names: {}, n: list.length, at: new Date().toISOString(), none: true };
-  return { ...consensus(list), at: new Date().toISOString() };
+  if (list.length < 3) return { slots: {}, names: {}, n: list.length, at: new Date().toISOString(), none: true, v: BENCH_V };
+  return { ...consensus(list), at: new Date().toISOString(), v: BENCH_V };
 }
-// Every class+spec+boss+size in these raids that has no benchmark yet (refresh = fetch again)
+// v2 (Dec 31): top players' whole-night buff events + benefit of the doubt, and best tier per slot
+const BENCH_V = 2;
+// Every class+spec+boss+size in these raids that has no benchmark yet, or an older one (refresh = fetch again)
 function benchNeeded(raids, refresh) {
   const need = new Map();
   for (const r of raids) for (const b of r.bosses || []) for (const pk of Object.keys(b.p || {})) {
     const p = r.players[pk]; if (!p?.spec || !knownClass(p.cls) || !present(p)) continue;
     const k = benchKey(b.e, p.cls, p.spec, r.size);
-    if ((refresh || !store.bench[k]) && !need.has(k)) need.set(k, { e: b.e, cls: p.cls, spec: p.spec, size: r.size, role: p.role, site: r.site || WCL_SITE, boss: b.n });
+    if ((refresh || !store.bench[k] || (store.bench[k].v || 1) < BENCH_V) && !need.has(k)) need.set(k, { e: b.e, cls: p.cls, spec: p.spec, size: r.size, role: p.role, site: r.site || WCL_SITE, boss: b.n });
   }
   return [...need.entries()];
 }
