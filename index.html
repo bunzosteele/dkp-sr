@@ -59,6 +59,8 @@
   .dots { display: flex; gap: 3px; flex-wrap: wrap; }
   .dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--border); }
   .dot.y { background: var(--green); border-color: var(--green); }
+  .dotgrid { display: grid; gap: 3px 4px; align-items: center; } .dotgrid .dot { margin: 0; } .dg-l { font-size: 11px; color: var(--dim); text-align: right; padding-right: 2px; }
+  .dot.none { border-style: dotted; opacity: 0.25; }
   .dot.warn { background: var(--orange); border-color: var(--orange); } .dot.bad { background: var(--red); border-color: var(--red); } .dot.unk { background: var(--gold-dim); border-color: var(--gold-dim); }
   .pick { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
   .pick label { font-size: 14px; border: 1px solid var(--border); border-radius: 3px; padding: 2px 8px; cursor: pointer; user-select: none; }
@@ -1505,32 +1507,39 @@ async function reimportAll() {
 }
 function openSaved(key) { const r = store.raids.find(x => x.key === key); current = JSON.parse(JSON.stringify(r)); results = [current]; skippedZones = []; history.replaceState(null, '', '#log=' + r.code); view = 'analyze'; render(); derivedForView(results); }
 
+// Attendance dots: a row per raid size (40 / 20 / 10), a column per lockout week (last 8)
+function dotGrid(e, mine, raids) {
+  const weeks = [...new Set(raids.map(r => lockoutWeek(r.start)))].sort().slice(-8);
+  const sizes = ['40', '20', '10'].filter(sz => raids.some(r => String(r.size) === sz && weeks.includes(lockoutWeek(r.start))));
+  const rank = { bad: 3, warn: 2, unk: 1, y: 0 }, first = raids[e.first]?.start ?? 0;
+  const cell = (sz, wk) => {
+    const list = raids.filter(r => String(r.size) === sz && lockoutWeek(r.start) === wk);
+    if (!list.length) return '<span class="dot none" title="No ' + sz + '-man that week"></span>';
+    const here = list.filter(r => mine.has(r.key)), lv = !here.length ? '' : here.map(r => { const x = expectations(r, e.key); return !x ? 'unk' : flagLevel(x) || 'y'; }).sort((a, b) => rank[b] - rank[a])[0];
+    const what = !here.length ? 'absent' : { unk: 'present (expectations not checked — re-import)', y: 'met expectations', warn: 'missed expectations', bad: 'way off expectations' }[lv];
+    const before = Math.min(...list.map(r => r.start)) < first;
+    return `<span class="dot ${lv}" style="${before ? 'opacity:0.25' : ''}" title="${esc(`Week of ${fmtShort(wk)} · ${[...new Set(list.map(r => r.zone))].join(' / ')} (${sz}-man) — ${what}`)}"></span>`;
+  };
+  return `<div class="dotgrid" style="grid-template-columns: 26px repeat(${weeks.length}, 14px);">${sizes.map(sz => `<span class="dg-l">${sz}</span>${weeks.map(wk => cell(sz, wk)).join('')}`).join('')}</div>`;
+}
 function renderMembers() {
   const stats = memberStats();
   const val = { flags: e => e.flags, name: e => e.name.toLowerCase(), att: e => e.att ?? -1, attended: e => e.attended, gold: e => e.gold ?? -1, uses: e => e.uses ?? -1, sweat: e => e.sweat ?? -1, last: e => e.last };
   stats.sort((a, b) => { const x = val[sortState.col](a), y = val[sortState.col](b); return (x < y ? -1 : x > y ? 1 : 0) * sortState.dir || a.name.localeCompare(b.name); });
   const th = (label, col, cls = '') => `<th class="sort ${cls}" onclick="setSort('${col}')">${label}${sortState.col === col ? (sortState.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
   const raids = filteredRaids(), swCol = sweatScale(stats.map(e => e.sweat));
-  // last 10 raid slots (zone + lockout week), oldest first
-  const slotMap = new Map(); for (const r of raids) (slotMap.get(slotOf(r)) || slotMap.set(slotOf(r), []).get(slotOf(r))).push(r);
-  const lastSlots = [...slotMap].sort((a, b) => Math.min(...a[1].map(r => r.start)) - Math.min(...b[1].map(r => r.start))).slice(-10);
   const hidden = memberStats(raids, { all: true }).filter(e => !listedSet().has(e.key)).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
   $('main').innerHTML = `${sizeFilterHtml()}<div class="card"><div class="scroll"><table><thead><tr>
-      ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}${th('Flags', 'flags', 'num')}${th('Sweat', 'sweat', 'num')}<th title="Last 10 raid slots: each zone once per lockout week">Recent raids</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
+      ${th('Member', 'name')}${th('Attendance', 'att', 'num')}${th('Raids', 'attended', 'num')}${th('Avg gold / raid', 'gold', 'num')}${th('Avg consumables', 'uses', 'num')}${th('Flags', 'flags', 'num')}${th('Sweat', 'sweat', 'num')}<th title="Rows: 40 / 20 / 10-man. Columns: the last 8 lockout weeks (reset Tuesday 8 am Pacific).">Recent weeks</th>${th('Last seen', 'last', 'num')}</tr></thead><tbody>
     ${(auto => stats.map(e => { const mine = new Set(e.raids.map(x => x.r.key));
       const manual = store.included.includes(e.key) && !auto.has(e.key);
       return `<tr class="click" onclick="openMember('${e.key}')"><td>${nameHtml(e.name, e.cls)}<div class="dim small">${esc(e.cls || '')}${manual ? ` · added by hand${writeToken ? ` <a class="link" onclick="event.stopPropagation();toggleInclude('${e.key}')" title="Hide again until they're in a 2nd log">✕</a>` : ''}` : ''}</div></td>
         <td class="num">${e.att == null ? '—' : Math.round(e.att) + '%'}<div class="dim small">${e.attended}/${e.possible}</div></td><td class="num">${e.attended}</td>
         <td class="num gold">${fmtGold(e.gold, true)}</td><td class="num">${e.uses == null ? '—' : e.uses.toFixed(1)}</td><td class="num" title="Raids where they didn't meet expectations (not counting dismissed flags)">${flagCounts(e.exps)}</td>
         <td class="num" style="color:${swCol(e.sweat)}" title="vs the world's top 10 of their spec">${sweatPct(e.sweat)}</td>
-        <td><div class="dots">${lastSlots.map(([slot, list]) => `${(() => {
-          const mineHere = list.filter(r => mine.has(r.key)), xs = mineHere.map(r => expectations(r, e.key));
-          const rank = { bad: 3, warn: 2, unk: 1, y: 0 }, lv = !mineHere.length ? '' : xs.map(x => !x ? 'unk' : flagLevel(x) || 'y').sort((a, b) => rank[b] - rank[a])[0];
-          const what = !mineHere.length ? 'absent' : { unk: 'present (expectations not checked — re-import)', y: 'met expectations', warn: 'missed expectations', bad: 'way off expectations' }[lv];
-          const before = Math.min(...list.map(r => r.start)) < raids[e.first].start;
-          return `<span class="dot ${lv}" style="${before ? 'opacity:0.25' : ''}" title="${esc('Week of ' + fmtShort(slot.split('|')[0]) + ' · ' + slot.split('|')[1] + ' — ' + what)}"></span>`; })()}`).join('')}</div></td>
+        <td>${dotGrid(e, mine, raids)}</td>
         <td class="num dim">${fmtShort(e.last)}</td></tr>`; }).join(''))(autoListed()) || '<tr><td colspan="9" class="dim">No saved raids yet.</td></tr>'}
-  </tbody></table></div><div class="note">Attendance is counted per raid slot: each zone once per lockout week (reset Tuesday 8 am Pacific), since a raider can only do each zone once a week. Any group of that zone that week counts. Attendance = slots attended ÷ slots since their first raid (with the raid-size filter above). Gold and consumables per raid treat a continuation log (same zone, same week, different bosses) as part of the same raid. Dots (last 10 slots): green met expectations, orange missed, red way off, gold present but not checked, empty absent. Click a member for their history.</div></div>
+  </tbody></table></div><div class="note">Attendance is counted per raid slot: each zone once per lockout week (reset Tuesday 8 am Pacific), since a raider can only do each zone once a week. Any group of that zone that week counts. Attendance = slots attended ÷ slots since their first raid (with the raid-size filter above). Gold and consumables per raid treat a continuation log (same zone, same week, different bosses) as part of the same raid. Dots: a row per raid size (40 / 20 / 10), a column per lockout week (last 8); green met expectations, orange missed, red way off, gold present but not checked, empty absent, dotted = no raid of that size that week. Click a member for their history.</div></div>
   ${hidden.length ? `<div class="card"><details${writeToken ? ' open' : ''}><summary class="link">Hidden raiders (${hidden.length}) — not in Members, Compare or guild averages</summary>
     <div class="note" style="margin-bottom:6px;">Raiders seen in only one log are listed automatically once they show up in a second; anyone not in any of the last 5 raids moves here until they're back. Players with an unknown class (usually bad log data) stay hidden.${writeToken ? ' Officers can add anyone by hand.' : ''}</div>
     <div class="scroll"><table><tbody>${hidden.map(e => `<tr><td>${nameHtml(e.name, e.cls)} <span class="dim small">${esc(e.cls || '')}</span></td>
