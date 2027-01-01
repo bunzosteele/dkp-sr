@@ -1242,10 +1242,27 @@ async function benchAll(refresh) {
 // ── Raid expectations ──
 // Checked at each boss's checked pull (its kill, else its longest attempt), from the buff snapshot
 // Warcraft Logs takes at the pull, plus potions/runes used in the fight.
-//   Progression (fewer than 2 kills of that boss in earlier saved raids):
+//   Progression (per group: at least half the raiders at the pull have fewer than 2 earlier kills of that boss):
 //     flask (not rogues, warriors or cat druids), 2 elixirs, food, weapon oil/stone, a combat potion
 //   Farm: a flask or 2 elixirs, food, weapon oil/stone
 // A flag can be dismissed by an officer (raid.dismissed[playerKey]).
+// Progression is per group, not guild-wide (two 10-man teams can be at different points): a boss is
+// progression in a raid when at least half of the raiders at its checked pull have fewer than 2 earlier
+// kills of it themselves (saved raids before this one where they were in the killing pull).
+function raiderKills(pk, enc, before, exceptKey) {
+  let n = 0;
+  for (const r of store.raids) if (r.key !== exceptKey && r.start < before) for (const b of r.bosses || []) if (b.e === enc && b.k && b.p?.[pk]) n++;
+  return n;
+}
+const progCache = new Map();
+function isProgBoss(raid, b) {
+  const ck = raid.key + '|' + b.e + '|' + store.raids.length + '|' + loadedV;
+  if (progCache.has(ck)) return progCache.get(ck);
+  const who = Object.keys(b.p || {});
+  const fresh = who.filter(pk => raiderKills(pk, b.e, raid.start, raid.key) < 2).length;
+  const v = who.length ? fresh * 2 >= who.length : priorKills(raid, b.e) < 2;   // no roster → old guild-wide rule
+  progCache.set(ck, v); return v;
+}
 function priorKills(raid, enc) {
   return store.raids.filter(r => r.key !== raid.key && r.start < raid.start && (r.bosses || []).some(b => b.e === enc && b.k)).length;
 }
@@ -1254,7 +1271,7 @@ function expectations(raid, pk) {
   const melee = ['Rogue', 'Warrior'].includes(p.cls), checks = [];
   for (const b of raid.bosses) {
     const sn = b.p?.[pk]; if (!sn) continue;
-    const prog = priorKills(raid, b.e) < 2, noFlask = melee || (p.cls === 'Druid' && sn.cat), miss = [], sub = [], notes = [];
+    const prog = isProgBoss(raid, b), noFlask = melee || (p.cls === 'Druid' && sn.cat), miss = [], sub = [], notes = [];
     // Elixirs that add nothing (same stat as a stronger one, or under a raid buff) don't count
     const q = sn.x ? elixirQuality(sn.x, sn) : null, elix = q ? q.count : sn.e;
     if (q) for (const w of q.wasted) notes.push(`${w.name} adds nothing with ${w.by}`);
@@ -1573,9 +1590,9 @@ function renderMember() {
 // Compare: leaderboard + over time
 let cmp = { metric: 'gold', trend: 'gold', picked: (() => { try { return JSON.parse(localStorage.getItem('cmpPicked')); } catch (_) { return null; } })() };
 const METRICS = { gold: ['Avg gold / raid', e => e.gold == null ? null : e.gold / 10000, 'g'], att: ['Attendance %', e => e.att, '%'], attended: ['Raids attended', e => e.attended, ''], uses: ['Avg consumables / raid', e => e.uses, ''], sweat: ['Sweatiness %', e => e.sweat == null ? null : 100 * e.sweat, '%'] };
-// Compare only: progression raids (any boss with fewer than 2 kills in earlier saved raids), farm, or both
+// Compare only: progression raids (any boss that is progression for that group), farm, or both
 let phaseFilter = localStorage.getItem('phaseFilter') || 'all';
-const isProgRaid = r => (r.bosses || []).some(b => priorKills(r, b.e) < 2);
+const isProgRaid = r => (r.bosses || []).some(b => isProgBoss(r, b));
 function setPhase(p) { phaseFilter = p; localStorage.setItem('phaseFilter', p); render(); }
 const phaseRaids = list => list.filter(r => phaseFilter === 'all' || (phaseFilter === 'prog') === isProgRaid(r));
 function renderCompare() {
