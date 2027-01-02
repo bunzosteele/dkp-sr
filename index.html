@@ -77,6 +77,7 @@
   tr.open > td { background: rgba(201,168,76,0.07); border-bottom-color: transparent; }
   tr.detail > td { padding: 0 0 12px; border-bottom: 1px solid var(--border); background: rgba(201,168,76,0.07); }
   .detail-box { margin: 0 8px; padding: 10px 14px 12px; background: rgba(0,0,0,0.28); border: 1px solid var(--border); border-left: 3px solid var(--gold-dim); border-radius: 4px; }
+  .util-row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 4px 2px; border-bottom: 1px solid rgba(255,255,255,0.04); } .util-row.other { opacity: 0.7; }
   .cat-h { font-family: 'Cinzel', serif; font-size: 14px; color: var(--gold-light); letter-spacing: 0.05em; margin: 14px 0 4px; border-bottom: 1px solid var(--border); padding-bottom: 3px; }
   .con-item summary { display: grid; grid-template-columns: minmax(0, 1fr) 60px 90px 110px 90px; gap: 8px; align-items: baseline; padding: 5px 4px; cursor: pointer; list-style: none; }
   .con-item summary::-webkit-details-marker { display: none; } .con-item summary::before { content: '▸ '; color: var(--dim); } .con-item[open] summary::before { content: '▾ '; }
@@ -118,7 +119,7 @@
 let CF_WORKER_URL = '', KV_PREFIX = 'wf/', WCL_SITE = 'forever', WOWHEAD_BRANCH = 'forever';
 let AH = { region: 'us', set: 'B', faction: 'alliance' };   // US · Normal (PvE) · Alliance
 let writeToken = localStorage.getItem('writeToken') || '';
-let store = { raids: [], included: [], itemMap: {}, bench: {} }, loadedV = 0;
+let store = { raids: [], included: [], itemMap: {}, bench: {}, nonRaid: {}, keyAbil: {} }, loadedV = 0;
 let current = null;          // the raid on the Analyze page (saved or not)
 let view = 'analyze', sizeFilter = localStorage.getItem('sizeFilter') || 'all', memberKey = '';
 let sortState = { col: 'att', dir: -1 };
@@ -160,13 +161,13 @@ async function loadStore() {
   if (r.status === 404) return;
   if (!r.ok) throw new Error('Loading saved raids failed (HTTP ' + r.status + ')');
   const d = await r.json();
-  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [], itemMap: d.itemMap && typeof d.itemMap === 'object' ? d.itemMap : {}, bench: d.bench && typeof d.bench === 'object' ? d.bench : {} }; loadedV = d._v || 0;
+  store = { raids: Array.isArray(d.raids) ? d.raids : [], included: Array.isArray(d.included) ? d.included : [], itemMap: d.itemMap && typeof d.itemMap === 'object' ? d.itemMap : {}, bench: d.bench && typeof d.bench === 'object' ? d.bench : {}, nonRaid: d.nonRaid && typeof d.nonRaid === 'object' ? d.nonRaid : {}, keyAbil: d.keyAbil && typeof d.keyAbil === 'object' ? d.keyAbil : {} }; loadedV = d._v || 0;
   store.raids.forEach(r => { r.key ||= r.code; });
 }
 async function saveStore() {
   const cur = await fetch(kvUrl(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
   if (cur && (cur._v || 0) > loadedV) throw new Error('Someone else saved since this page loaded — reload and try again.');
-  const body = { _v: loadedV + 1, raids: store.raids, included: store.included, itemMap: store.itemMap, bench: store.bench };
+  const body = { _v: loadedV + 1, raids: store.raids, included: store.included, itemMap: store.itemMap, bench: store.bench, nonRaid: store.nonRaid, keyAbil: store.keyAbil };
   const r = await fetch(kvUrl(), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Token': writeToken }, body: JSON.stringify(body) });
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error('Save failed: ' + (j.error || r.status)); }
   loadedV = body._v;
@@ -392,6 +393,7 @@ async function readReport({ code, site }, progress) {
   // Weapon oils & stones: ≈ one per 30 minutes each weapon was seen with it (estimate)
   const bossFights = segs.flatMap(g => g.fights.filter(f => f.encounterID).map(f => ({ f, g })));
   const snaps = new Map();   // 'fightId:actorId' → { f: flask, e: elixirs, d: food, w: weapon, cat }
+  const lastGear = new Map();   // 'segIndex|raider' → { t, gear } at their last boss pull (for the enchant check)
   if (bossFights.length) {
     const ci = (await wcl(`query($c:String!,$f:[Int]){ reportData{ report(code:$c){ events(dataType:CombatantInfo, fightIDs:$f, startTime:0, endTime:999999999999, limit:10000){ data } } } }`,
       { c: code, f: bossFights.map(x => x.f.id) }, site)).reportData.report.events.data;
@@ -401,6 +403,7 @@ async function readReport({ code, site }, progress) {
       for (const au of e.auras || []) { const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid != null && au.name && !abil.has(aid)) abil.set(aid, au.name); }
       const fl = ciSnap(e, id => abil.get(id), id => consumableBuff(id));
       snaps.set(e.fight + ':' + e.sourceID, fl);
+      { const gk = segs.indexOf(x.g) + '|' + normalizeName(p.name), prev = lastGear.get(gk); if (e.gear?.length && (!prev || x.f.startTime >= prev.t)) lastGear.set(gk, { t: x.f.startTime, gear: e.gear }); }
       for (const au of e.auras || []) {
         const aid = au.ability ?? au.abilityGameID ?? au.guid; if (aid == null) continue;
         if (!consumableBuff(aid)) continue;
@@ -473,6 +476,43 @@ async function readReport({ code, site }, progress) {
     }
   }
 
+  // Interrupts & cleanses on boss pulls (wipes too): who interrupted/dispelled what, and how many casts of
+  // each interrupted spell got through anyway (completed enemy casts).
+  const util = new Map(), unames = {};   // segIndex → { enc: { i: {spell: {n, by, done}}, d: {aura: {n, by, purge}} } }
+  if (bossFights.length) {
+    const fmap = new Map(bossFights.map(x => [x.f.id, x]));
+    const ids = bossFights.map(x => x.f.id), bucket = (x, kind, id) => {
+      const u = util.get(x.g) || util.set(x.g, {}).get(x.g), enc = u[x.f.encounterID] ||= { i: {}, d: {} };
+      return enc[kind][id] ||= { n: 0, by: {}, done: 0 };
+    };
+    try {
+      for (const kind of ['Interrupts', 'Dispels']) {
+        let t = 0;
+        for (let page = 0; t != null && page < 20; page++) {
+          const ev = (await wcl(`query($c:String!,$f:[Int],$s:Float){ reportData{ report(code:$c){ events(dataType:${kind}, fightIDs:$f, startTime:$s, endTime:999999999999, limit:10000){ data nextPageTimestamp } } } }`,
+            { c: code, f: ids, s: t }, site)).reportData.report.events;
+          for (const e of ev.data) {
+            const x = fmap.get(e.fight), a = actors.get(e.sourceID); if (!x || !a || e.extraAbilityGameID == null) continue;
+            const b = bucket(x, kind === 'Interrupts' ? 'i' : 'd', e.extraAbilityGameID), pk = normalizeName(baseName(a.name));
+            b.n++; b.by[pk] = (b.by[pk] || 0) + 1; if (kind === 'Dispels' && e.isBuff) b.purge = 1;
+            unames[e.extraAbilityGameID] ||= abil.get(e.extraAbilityGameID) || `Spell ${e.extraAbilityGameID}`;
+          }
+          t = ev.nextPageTimestamp;
+        }
+      }
+      const spells = [...new Set([...util.values()].flatMap(u => Object.values(u).flatMap(enc => Object.keys(enc.i))))];
+      if (spells.length) {
+        let t = 0;
+        for (let page = 0; t != null && page < 20; page++) {
+          const ev = (await wcl(`query($c:String!,$f:[Int],$s:Float,$x:String){ reportData{ report(code:$c){ events(dataType:Casts, hostilityType:Enemies, fightIDs:$f, startTime:$s, endTime:999999999999, limit:10000, filterExpression:$x){ data nextPageTimestamp } } } }`,
+            { c: code, f: ids, s: t, x: `type = "cast" and ability.id in (${spells.join(',')})` }, site)).reportData.report.events;
+          for (const e of ev.data) { const x = fmap.get(e.fight); if (!x) continue; const enc = util.get(x.g)?.[x.f.encounterID]; if (enc?.i[e.abilityGameID]) enc.i[e.abilityGameID].done++; }
+          t = ev.nextPageTimestamp;
+        }
+      }
+    } catch (err) { if (err.rate) throw err; console.warn('Interrupts/cleanses skipped:', err); }
+  }
+
   const keys = new Set();
   const raids = segs.map(g => {
     const boss = g.fights.filter(f => f.encounterID), inBoss = new Set(boss.flatMap(f => f.friendlyPlayers));
@@ -516,11 +556,55 @@ async function readReport({ code, site }, progress) {
     return { key, code, site, title: meta.title + (segs.length > 1 ? ` · ${g.zone}` : ''), zone: g.zone, size: ZONE_SIZE[g.zone] || (n <= 12 ? 10 : n <= 25 ? 20 : 40),
       date: raidDate(meta.startTime + g.fights[0].startTime), start: meta.startTime + g.fights[0].startTime,
       kills: boss.filter(f => f.kill).length, pulls: boss.length, bosses, players: g.players, names: g.names, items: {}, prices: {},
+      util: util.get(g) || {}, unames: Object.fromEntries(Object.entries(unames).filter(([id]) => Object.values(util.get(g) || {}).some(enc => enc.i[id] || enc.d[id]))),
+      gear: gearFor(segs.indexOf(g), g, lastGear),
       span: [g.fights[0].startTime, g.fights[g.fights.length - 1].endTime],
       dbg: { all: g.dbg.all, allBetween: g.dbg.allBetween, con: g.dbg.con, conBetween: g.dbg.conBetween, from: g.from, to: g.to,
         det: Object.fromEntries([...g.dbg.det].map(([k, v]) => { const [id, aid] = k.split(':'); const a = actors.get(+id); return [normalizeName(baseName(a?.name)) + '|' + aid, v]; })) } };
   });
+  await gearItemInfo(raids, progress);
   return { raids, skipped, split: zoned };
+}
+
+// ── Enchants ──
+// Gear at each raider's last boss pull of the raid. Slots checked: every slot classic lets you enchant
+// (head, shoulders, back, chest, wrists, hands, legs, feet, main hand, off-hand, ranged) plus any slot
+// that at least two raiders in the raid have enchanted (WoW Forever adds some, e.g. neck). An off-hand or
+// ranged item that can't take an enchant (held-in-off-hand, relic, idol, totem, libram, wand, thrown) is
+// skipped. Stored per raider as [slot, itemId, quality, enchanted 0/1].
+const SLOT_NAMES = ['Head', 'Neck', 'Shoulders', 'Shirt', 'Chest', 'Waist', 'Legs', 'Feet', 'Wrists', 'Hands', 'Ring', 'Ring', 'Trinket', 'Trinket', 'Back', 'Main hand', 'Off hand', 'Ranged', 'Tabard'];
+const ENCH_SLOTS = new Set([0, 2, 4, 6, 7, 8, 9, 14, 15, 16, 17]);
+function gearFor(si, g, lastGear) {
+  const mine = [...lastGear].filter(([k]) => +k.split('|')[0] === si).map(([k, v]) => [k.split('|')[1], v.gear]);
+  const seen = new Map(); for (const [, gear] of mine) gear.forEach((it, slot) => { if (it?.id && it.permanentEnchant) seen.set(slot, (seen.get(slot) || 0) + 1); });
+  const slots = new Set([...ENCH_SLOTS, ...[...seen].filter(([, n]) => n >= 2).map(([sl]) => sl)]); slots.delete(3); slots.delete(18);
+  const out = {};
+  for (const [pk, gear] of mine) if (g.players[pk]) out[pk] = gear.map((it, slot) => [slot, it?.id || 0, it?.quality || 0, it?.permanentEnchant ? 1 : 0]).filter(([slot, id, q]) => slots.has(slot) && id && q >= 2);
+  return out;
+}
+// Names (and, for off-hand/ranged, whether it can be enchanted) of unenchanted items, from Wowhead tooltips
+const itemInfoCache = (() => { try { return JSON.parse(localStorage.getItem('itemInfo') || '{}'); } catch (_) { return {}; } })();
+async function itemInfo(id) {
+  if (itemInfoCache[id]) return itemInfoCache[id];
+  const url = `https://nether.wowhead.com/${WOWHEAD_BRANCH}/tooltip/item/${id}`;
+  let j; try { const r = await fetch(url); if (!r.ok) throw new Error(); j = await r.json(); } catch (_) { const r = await fetch(`${CF_WORKER_URL}/proxy?url=${encodeURIComponent(url)}`); if (!r.ok) return null; j = await r.json(); }
+  const text = String(j.tooltip || '').replace(/<[^>]*>/g, ' ');
+  itemInfoCache[id] = { n: j.name || `Item ${id}`, no: /held in off-?hand|\brelic\b|\bidol\b|\btotem\b|\blibram\b|\bwand\b|\bthrown\b/i.test(text) ? 1 : 0 };
+  try { localStorage.setItem('itemInfo', JSON.stringify(itemInfoCache)); } catch (_) { /* full */ }
+  return itemInfoCache[id];
+}
+async function gearItemInfo(raids, progress) {
+  const need = new Set(); for (const r of raids) for (const list of Object.values(r.gear || {})) for (const [, id, , e] of list) if (!e) need.add(id);
+  if (!need.size) return;
+  progress?.(`Looking up ${need.size} unenchanted item${need.size === 1 ? '' : 's'}…`);
+  const info = {}; await pool([...need], 4, async id => { info[id] = await itemInfo(id).catch(() => null); });
+  for (const r of raids) {
+    r.itemNames = {};
+    for (const [pk, list] of Object.entries(r.gear || {})) {
+      r.gear[pk] = list.filter(([slot, id, , e]) => e || !((slot === 16 || slot === 17) && info[id]?.no));
+      for (const [, id, , e] of r.gear[pk]) if (!e && info[id]) r.itemNames[id] = info[id].n;
+    }
+  }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -731,6 +815,86 @@ async function setItemFor(k, inputId) {
   const keep = $('msg')?.outerHTML; render(); if (keep && $('msg')) $('msg').outerHTML = keep;
 }
 // One player's consumables in one raid, priced: { copper, list: [{ key, name, n, item, each, copper }] }
+
+// Enchant check for one raider in one raid: ✕ an unenchanted epic (assumed from a raid, unless officers
+// marked it "not from raid"), ⚠ an unenchanted blue/green (or non-raid epic), ✓ otherwise; null = no gear data.
+function enchants(raid, pk) {
+  const list = raid.gear?.[pk]; if (!list) return null;
+  const items = list.filter(([, , , e]) => !e).map(([slot, id, q]) => ({ slot, id, q, name: raid.itemNames?.[id] || store.nonRaid[id] || `Item ${id}`, raid: q >= 4 && !store.nonRaid[id] }));
+  return { level: items.some(x => x.raid) ? 'bad' : items.length ? 'warn' : 'ok', items, checked: list.length };
+}
+const QUALITY = ['poor', 'common', 'uncommon', 'rare', 'epic', 'legendary'];
+function enchTag(x) {
+  if (!x) return '';
+  const why = x.items.map(i => `${SLOT_NAMES[i.slot]}: ${i.name} (${QUALITY[i.q] || ''}${i.q >= 4 ? i.raid ? ', raid' : ', not from raid' : ''})`).join('\n');
+  return x.level === 'ok' ? `<span class="flag ok" title="Every enchantable item is enchanted (${x.checked} checked)">Ench ✓</span>`
+    : `<span class="flag ${x.level === 'bad' ? 'bad' : 'no'}" title="${esc('Not enchanted:\n' + why)}">Ench ${x.level === 'bad' ? '✕' : '⚠'}</span>`;
+}
+function enchantsHtml(raid, pk) {
+  const x = enchants(raid, pk);
+  if (!x) return raid.gear ? '' : '<div class="dim small" style="margin-top:8px;">Enchants: re-import this raid to check them.</div>';
+  return `<details style="margin-top:10px;"><summary class="link"><b>Enchants</b> ${enchTag(x)}</summary>
+    ${x.items.length ? `<table class="exp-list"><tbody>${x.items.map(i => `<tr><td>${SLOT_NAMES[i.slot]}</td>
+      <td><a class="link" href="https://www.wowhead.com/${WOWHEAD_BRANCH}/item=${i.id}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(i.name)}</a> <span class="dim small">${QUALITY[i.q] || ''}</span></td>
+      <td style="color:${i.raid ? 'var(--red)' : 'var(--orange)'}">not enchanted${i.q >= 4 ? i.raid ? ' · raid epic' : ' · not from raid' : ''}</td>
+      <td>${writeToken && i.q >= 4 ? `<button class="btn small ghost" onclick="event.stopPropagation();toggleNonRaid(${i.id}, '${esc(i.name).replace(/'/g, '&#39;')}')">${i.raid ? 'Not from raid' : 'From raid'}</button>` : ''}</td></tr>`).join('')}</tbody></table>`
+      : `<div class="dim small" style="margin-top:4px;">All ${x.checked} enchantable items are enchanted.</div>`}</details>`;
+}
+// Officers: mark an epic as not from a raid (its missing enchant becomes ⚠ instead of ✕, for everyone)
+async function toggleNonRaid(id, name) {
+  if (!writeToken) return;
+  if (store.nonRaid[id]) delete store.nonRaid[id]; else store.nonRaid[id] = name;
+  try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); }
+  const y = window.scrollY; render(); window.scrollTo(0, y);
+}
+
+
+// ── Interrupts & cleanses ──
+// Key abilities per boss are found from the logs: an enemy spell interrupted (or a debuff/buff dispelled)
+// in at least half of the saved raids that fought that boss, at least twice per raid on average, is part
+// of the strategy. Officers can star / unstar any ability (store.keyAbil['enc|i|id'] = true / false).
+function utilRaids(enc, extra) { return [...store.raids, ...(extra && !store.raids.some(r => r.key === extra.key) ? [extra] : [])].filter(r => r.util?.[enc]); }
+function isKey(enc, kind, id, raid) {
+  const o = store.keyAbil[`${enc}|${kind}|${id}`]; if (o != null) return o;
+  const rs = utilRaids(enc, raid), withIt = rs.filter(r => r.util[enc][kind]?.[id]?.n);
+  const total = withIt.reduce((a, r) => a + r.util[enc][kind][id].n, 0);
+  return rs.length > 0 && withIt.length * 2 >= rs.length && total >= 2 * withIt.length;
+}
+async function toggleKey(enc, kind, id, raidKey) {
+  if (!writeToken) return;
+  const r = [current, ...store.raids].find(x => x && x.key === raidKey), now = isKey(enc, kind, id, r), k = `${enc}|${kind}|${id}`;
+  delete store.keyAbil[k]; if (isKey(enc, kind, id, r) === now) store.keyAbil[k] = !now;   // store only when it differs from the automatic call
+  try { await saveStore(); } catch (e) { alert(e.message); await loadStore().catch(() => {}); }
+  const y = window.scrollY; render(); window.scrollTo(0, y);
+}
+const unameOf = (r, id) => r.unames?.[id] || `Spell ${id}`;
+// Raid page: collapsed section, per boss
+function utilSection(r) {
+  const encs = (r.bosses || []).filter(b => r.util?.[b.e] && (Object.keys(r.util[b.e].i).length || Object.keys(r.util[b.e].d).length));
+  if (!encs.length) return r.util ? '' : '';
+  const who = by => Object.entries(by).sort((a, b) => b[1] - a[1]).map(([pk, n]) => `${nameHtml(r.players[pk]?.name || pk, r.players[pk]?.cls)} <b>×${n}</b>`).join(' · ');
+  const row = (b, kind, id, x) => { const key = isKey(b.e, kind, id, r);
+    return `<div class="util-row ${key ? 'key' : 'other'}"><span>${writeToken ? `<a class="link" title="${key ? 'Key ability — click to unstar' : 'Click to star as a key ability'}" onclick="event.stopPropagation();toggleKey(${b.e},'${kind}',${id},'${esc(r.key)}')">${key ? '★' : '☆'}</a>` : key ? '★' : ''}
+      <a class="link" href="https://www.wowhead.com/${WOWHEAD_BRANCH}/spell=${id}" target="_blank" rel="noopener">${esc(unameOf(r, id))}</a>
+      <span class="dim small">${kind === 'i' ? `${x.n} interrupted${x.done ? ` · ${x.done} got through` : ''}` : `${x.n} ${x.purge ? 'purged' : 'cleansed'}`}</span></span>
+      <span class="small">${who(x.by)}</span></div>`; };
+  return `<details class="totals" style="margin:0 0 14px;"><summary class="link"><b style="font-family:Cinzel,serif;color:var(--gold-light);letter-spacing:0.06em;">Interrupts &amp; Cleanses</b> <span class="dim small">★ = key to the fight</span></summary>
+    ${encs.map(b => { const u = r.util[b.e], list = [...Object.entries(u.i).map(([id, x]) => ['i', id, x]), ...Object.entries(u.d).map(([id, x]) => ['d', id, x])].sort((a, z) => isKey(b.e, z[0], z[1], r) - isKey(b.e, a[0], a[1], r) || z[2].n - a[2].n);
+      return `<div class="cat-h">${esc(b.n)}</div>${list.map(([kind, id, x]) => row(b, kind, +id, x)).join('')}`; }).join('')}
+    <div class="note">Counted over every pull of each boss, wipes included. Key abilities are worked out from the saved raids (interrupted or cleansed in at least half the raids on that boss, twice or more each time); officers can star or unstar any of them.</div></details>`;
+}
+// Raider dropdown: one line
+function utilLine(r, pk) {
+  if (!r.util) return '';
+  let ki = 0, kd = 0, oi = 0, od = 0; const parts = [];
+  for (const b of r.bosses || []) { const u = r.util[b.e]; if (!u) continue;
+    for (const [kind, set] of [['i', u.i], ['d', u.d]]) for (const [id, x] of Object.entries(set)) { const n = x.by[pk] || 0; if (!n) continue;
+      const key = isKey(b.e, kind, +id, r); if (kind === 'i') key ? ki += n : oi += n; else key ? kd += n : od += n;
+      if (key) parts.push(`${b.n}: ${unameOf(r, id)} ×${n}`); } }
+  if (!ki && !kd && !oi && !od) return '';
+  return `<div class="small" style="margin-top:10px;" title="${esc(parts.join('\n'))}"><b>Interrupts &amp; cleanses</b> <span class="dim">·</span> ${ki} key interrupt${ki === 1 ? '' : 's'} · ${kd} key cleanse${kd === 1 ? '' : 's'}${oi + od ? ` <span class="dim">(+${oi + od} other)</span>` : ''}</div>`;
+}
+
 // Sections of the raid's consumable totals
 const CON_CATS = ['Flask', 'Elixir', 'Food', 'Weapon oil / stone', 'Combat potion', 'Protection potion', 'Juju & other buffs', 'Explosives', 'Other'];
 function conCategory(x) {
@@ -884,10 +1048,11 @@ function renderAnalyze(keepMsg) {
         weapon oils and stones ≈ one per 30 minutes per weapon; a buff that was already up at a boss pull counts once.
         ${unpriced ? `${unpriced} consumable${unpriced === 1 ? ' has' : 's have'} no auction house price (dashed) and count as 0g${writeToken ? ' — open one to match it to an item (all food buffs are called “Well Fed”; hover one to see what it gave)' : ''}.` : ''}</div>
       </details>
+      ${utilSection(r)}
       <div class="scroll"><table><thead><tr><th>Raider</th><th>Consumables used</th><th class="num">Gold</th></tr></thead><tbody>
-        ${rows.map(({ p, s }) => `<tr class="click${openDbg.has(normalizeName(p.name)) ? ' open' : ''}" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
+        ${rows.map(({ p, s }) => `<tr class="click${openDbg.has(normalizeName(p.name)) ? ' open' : ''}" onclick="toggleDbg('${esc(normalizeName(p.name))}')" title="Tap for expectations and how these were counted"><td>${nameHtml(p.name, p.cls)}${flagHtml(expectations(r, normalizeName(p.name)))}${enchTag(enchants(r, normalizeName(p.name)))}<div class="dim small">${esc(p.cls || '')}</div></td>
           <td>${s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</td>${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${fmtGold(s.copper)}</td>`)(goldVsAvg(s.copper, rows.length ? total / rows.length : 0))}</tr>
-          ${openDbg.has(normalizeName(p.name)) ? `<tr class="detail"><td colspan="3"><div class="detail-box">${(expectationsHtml(r, normalizeName(p.name)) + sweatHtml(r, normalizeName(p.name)) + (r.dbg ? dbgHtml(r, p, s) : '')).trim() || '<span class="dim small">Nothing more to show for this raider here (not in a boss fight, or the raid needs a re-import).</span>'}</div></td></tr>` : ''}`).join('')}
+          ${openDbg.has(normalizeName(p.name)) ? `<tr class="detail"><td colspan="3"><div class="detail-box">${(expectationsHtml(r, normalizeName(p.name)) + enchantsHtml(r, normalizeName(p.name)) + utilLine(r, normalizeName(p.name)) + sweatHtml(r, normalizeName(p.name)) + (r.dbg ? dbgHtml(r, p, s) : '')).trim() || '<span class="dim small">Nothing more to show for this raider here (not in a boss fight, or the raid needs a re-import).</span>'}</div></td></tr>` : ''}`).join('')}
       </tbody></table></div>
       ${r.dbg ? `<div class="note">Read ${r.dbg.con.toLocaleString()} consumable buff events (${r.dbg.conBetween.toLocaleString()} between pulls) out of ${r.dbg.all.toLocaleString()} buff events in this raid (${r.dbg.allBetween.toLocaleString()} between pulls). Tap a raider to see how their counts were reached.</div>` : ''}
 
@@ -1621,10 +1786,10 @@ function renderMember() {
     </div>
     <div class="card"><h2 style="margin-top:0;">Raids</h2><div class="scroll"><table><thead><tr><th>Date</th><th>Raid</th><th>Expectations</th><th class="num">Sweat</th><th class="num">Gold</th></tr></thead><tbody>
       ${raids.slice(e.first).reverse().filter(r => e.raids.some(y => y.r.key === r.key)).map(r => { const x = e.raids.find(y => y.r.key === r.key);
-        return `<tr ${x ? `class="click${openMemberRaid.has(r.key) ? ' open' : ''}" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for consumables, expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + (!ex.ok && writeToken ? `${(ex.bad || ex.lowered) && !ex.dismissed ? ` <a class="link small" onclick="event.stopPropagation();toggleLower('${esc(r.key)}','${esc(e.key)}')">${ex.lowered ? 'restore ✕' : 'lower'}</a>` : ''} <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
+        return `<tr ${x ? `class="click${openMemberRaid.has(r.key) ? ' open' : ''}" onclick="toggleMemberRaid('${esc(r.key)}')" title="Tap for consumables, expectations and sweatiness"` : ''}><td style="white-space:nowrap;">${x ? (openMemberRaid.has(r.key) ? '▾ ' : '▸ ') : ''}<a class="link" onclick="event.stopPropagation();openSaved('${r.key}')" title="Open this raid">${fmtShort(r.date)}</a></td><td>${esc(r.zone)} ${sizeTag(r.size)}</td><td>${x ? (() => { const ex = expectations(r, e.key); return ex ? flagHtml(ex) + enchTag(enchants(r, e.key)) + (!ex.ok && writeToken ? `${(ex.bad || ex.lowered) && !ex.dismissed ? ` <a class="link small" onclick="event.stopPropagation();toggleLower('${esc(r.key)}','${esc(e.key)}')">${ex.lowered ? 'restore ✕' : 'lower'}</a>` : ''} <a class="link small" onclick="event.stopPropagation();toggleDismiss('${esc(r.key)}','${esc(e.key)}')">${ex.dismissed ? 'restore' : 'dismiss'}</a>` : '') : (r.bosses ? '' : '<span class="dim small">re-import</span>'); })() : ''}</td>
           <td class="num" style="color:${rowCol(x?.sw)}" title="${x ? esc((sweatRaid(r, e.key)?.per || []).map(b => `${b.boss}: ${sweatPct(b.score)}${b.got.filter(g => g.credit < 1).length ? ' — ' + b.got.filter(g => g.credit < 1).map(g => (g.credit ? '½ ' : 'no ') + g.label).join(', ') : ''}`).join('\n')) : ''}">${x ? sweatPct(x.sw) : ''}</td>
           ${(g => `<td class="num gold" style="${g.color ? `color:${g.color}` : ''}" title="${esc(g.tip)}">${x ? fmtGold(x.s.copper) : ''}</td>`)(x ? goldVsAvg(x.s.copper, guildAvg[raids.indexOf(r)]) : {})}</tr>
-          ${x && openMemberRaid.has(r.key) ? `<tr class="detail"><td colspan="5"><div class="detail-box"><b class="small">Consumables used</b><div style="margin-top:4px;">${x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</div>${expectationsHtml(r, e.key, true)}${sweatHtml(r, e.key)}</div></td></tr>` : ''}`; }).join('')}
+          ${x && openMemberRaid.has(r.key) ? `<tr class="detail"><td colspan="5"><div class="detail-box"><b class="small">Consumables used</b><div style="margin-top:4px;">${x.s.list.map(useChip).join('') || '<span class="dim small">none detected</span>'}</div>${expectationsHtml(r, e.key, true)}${enchantsHtml(r, e.key)}${utilLine(r, e.key)}${sweatHtml(r, e.key)}</div></td></tr>` : ''}`; }).join('')}
     </tbody></table></div>
     <h2>Totals by consumable</h2><div>${Object.values(totals).sort((a, b) => b.copper - a.copper || b.n - a.n).map(t => useChip({ ...t, each: t.copper ? t.copper / t.n : t.each })).join('')}</div></div>`;
   const sw = e.raids.filter(x => x.sw != null);
